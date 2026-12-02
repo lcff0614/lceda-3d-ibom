@@ -66,6 +66,117 @@ export async function loadLooseObjFiles(
   return parseObjAndMtl(objContent, mtlContent, blobUrls);
 }
 
+/**
+ * 将 OBJLoader 合并在同一个 Mesh 里的多个材质组 (geometry.groups) 拆分为独立子 Mesh，
+ * 以便精准隐藏 PCB 原始基板材质而不误隐藏任何 3D 元器件！
+ */
+function splitMultiMaterialMeshes(root: THREE.Group) {
+  const targets: THREE.Mesh[] = [];
+  root.traverse((obj) => {
+    if (
+      obj instanceof THREE.Mesh &&
+      Array.isArray(obj.material) &&
+      obj.geometry.groups.length > 1
+    ) {
+      targets.push(obj);
+    }
+  });
+
+  for (const mesh of targets) {
+    const parent = mesh.parent;
+    if (!parent) continue;
+    const geo = mesh.geometry;
+    const mats = mesh.material as THREE.Material[];
+    const posAttr = geo.getAttribute('position');
+    const normAttr = geo.getAttribute('normal');
+    const uvAttr = geo.getAttribute('uv');
+    const indexAttr = geo.getIndex();
+
+    if (!posAttr) continue;
+
+    const splitGroup = new THREE.Group();
+    splitGroup.name = mesh.name || 'obj-split-group';
+    splitGroup.position.copy(mesh.position);
+    splitGroup.rotation.copy(mesh.rotation);
+    splitGroup.scale.copy(mesh.scale);
+
+    for (let gi = 0; gi < geo.groups.length; gi++) {
+      const grp = geo.groups[gi];
+      if (grp.count <= 0) continue;
+      const mat = mats[grp.materialIndex ?? 0] ?? mats[0];
+      const subGeo = new THREE.BufferGeometry();
+
+      if (indexAttr) {
+        const subPositions = new Float32Array(grp.count * 3);
+        const subNormals = normAttr ? new Float32Array(grp.count * 3) : null;
+        const subUvs = uvAttr ? new Float32Array(grp.count * 2) : null;
+        for (let i = 0; i < grp.count; i++) {
+          const vi = indexAttr.getX(grp.start + i);
+          subPositions[i * 3] = posAttr.getX(vi);
+          subPositions[i * 3 + 1] = posAttr.getY(vi);
+          subPositions[i * 3 + 2] = posAttr.getZ(vi);
+          if (subNormals && normAttr) {
+            subNormals[i * 3] = normAttr.getX(vi);
+            subNormals[i * 3 + 1] = normAttr.getY(vi);
+            subNormals[i * 3 + 2] = normAttr.getZ(vi);
+          }
+          if (subUvs && uvAttr) {
+            subUvs[i * 2] = uvAttr.getX(vi);
+            subUvs[i * 2 + 1] = uvAttr.getY(vi);
+          }
+        }
+        subGeo.setAttribute('position', new THREE.BufferAttribute(subPositions, 3));
+        if (subNormals) subGeo.setAttribute('normal', new THREE.BufferAttribute(subNormals, 3));
+        if (subUvs) subGeo.setAttribute('uv', new THREE.BufferAttribute(subUvs, 2));
+      } else {
+        const start = grp.start;
+        const end = Math.min(posAttr.count, grp.start + grp.count);
+        const count = end - start;
+        if (count <= 0) continue;
+
+        const subPos = new Float32Array(count * 3);
+        for (let i = 0; i < count; i++) {
+          subPos[i * 3] = posAttr.getX(start + i);
+          subPos[i * 3 + 1] = posAttr.getY(start + i);
+          subPos[i * 3 + 2] = posAttr.getZ(start + i);
+        }
+        subGeo.setAttribute('position', new THREE.BufferAttribute(subPos, 3));
+
+        if (normAttr) {
+          const subNorm = new Float32Array(count * 3);
+          for (let i = 0; i < count; i++) {
+            subNorm[i * 3] = normAttr.getX(start + i);
+            subNorm[i * 3 + 1] = normAttr.getY(start + i);
+            subNorm[i * 3 + 2] = normAttr.getZ(start + i);
+          }
+          subGeo.setAttribute('normal', new THREE.BufferAttribute(subNorm, 3));
+        }
+        if (uvAttr) {
+          const subUv = new Float32Array(count * 2);
+          for (let i = 0; i < count; i++) {
+            subUv[i * 2] = uvAttr.getX(start + i);
+            subUv[i * 2 + 1] = uvAttr.getY(start + i);
+          }
+          subGeo.setAttribute('uv', new THREE.BufferAttribute(subUv, 2));
+        }
+      }
+
+      if (!subGeo.getAttribute('normal')) {
+        subGeo.computeVertexNormals();
+      }
+
+      const subMesh = new THREE.Mesh(subGeo, mat.clone());
+      subMesh.name = `${mesh.name || 'obj'}__${mat.name || `mat_${gi}`}`;
+      splitGroup.add(subMesh);
+    }
+
+    parent.add(splitGroup);
+    parent.remove(mesh);
+    geo.dispose();
+    for (const m of mats) m.dispose();
+  }
+}
+
 function parseObjAndMtl(
   objContent: string,
   mtlContent: string,
@@ -86,6 +197,7 @@ function parseObjAndMtl(
   }
 
   const group = objLoader.parse(objContent);
+  splitMultiMaterialMeshes(group);
 
   // 为缺少贴图或暗沉材质做平滑双面渲染与质感优化，避免丝印背面不可见
   group.traverse((obj) => {

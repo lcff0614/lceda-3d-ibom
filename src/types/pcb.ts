@@ -124,6 +124,7 @@ export interface PcbAppearance {
   hideSourceBoard: boolean;
   missingModelStrategy: MissingModelStrategy;
   overlayRotateZ: 0 | 90 | 180 | 270;
+  overlayFlipZ: boolean;
 }
 
 export interface GerberLayerSummary {
@@ -133,12 +134,19 @@ export interface GerberLayerSummary {
   heightMm: number;
 }
 
+export interface ComponentOverlayStats {
+  visibleMeshCount: number;
+  hiddenSubstrateCount: number;
+  detectedScale: number;
+}
+
 export interface LoadedFileStatus {
   modelFileName: string | null;
   modelType: 'obj-zip' | 'obj' | 'gerber-zip' | 'gerber' | 'step' | 'demo' | null;
   gerberSummary?: GerberLayerSummary;
   componentModelFileName?: string | null;
   componentModelType?: 'step' | 'obj-zip' | 'obj' | null;
+  overlayStats?: ComponentOverlayStats;
   onlineModelCount?: number;
   bomFileName: string | null;
   bomEncoding?: string;

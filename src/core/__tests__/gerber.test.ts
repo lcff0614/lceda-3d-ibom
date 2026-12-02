@@ -369,18 +369,68 @@ describe('Gerber Pad & Through-Hole Extraction + Online 3D Resolver', () => {
       resolveKicadStepPath({ designator: 'J1', footprint: 'HDR-TH_R2-C5-P2.54', comment: '2x5' })
     ).toBe('Connector_PinHeader_2.54mm.3dshapes/PinHeader_2x05_P2.54mm_Vertical.step');
 
-    // STEP 基板自动识别测试
+    // STEP 基板自动识别测试（含四角合并元器件防误隐藏校验）
     const group = new THREE.Group();
     const boardSlab = new THREE.Mesh(new THREE.BoxGeometry(40, 40, 1.6));
     boardSlab.name = 'PCB_Board';
-    const micPart = new THREE.Mesh(new THREE.BoxGeometry(3.5, 2.6, 1.0));
-    micPart.name = 'M1';
-    micPart.position.set(10, 10, 1.3);
-    group.add(boardSlab, micPart);
+
+    // 模拟 OBJ 同材质合并的四角麦克风（包围盒 34x34x1.0mm 接近整板，但真实水平面积很小）
+    const cornerOffsets = [
+      [-15, -15],
+      [15, -15],
+      [15, 15],
+      [-15, 15],
+    ];
+    const mergedPositions: number[] = [];
+    for (const [ox, oy] of cornerOffsets) {
+      const b = new THREE.BoxGeometry(3.5, 2.6, 1.0).toNonIndexed();
+      b.translate(ox, oy, 1.3);
+      const p = b.getAttribute('position');
+      for (let k = 0; k < p.count; k++) {
+        mergedPositions.push(p.getX(k), p.getY(k), p.getZ(k));
+      }
+      b.dispose();
+    }
+    const mergedGeo = new THREE.BufferGeometry();
+    mergedGeo.setAttribute('position', new THREE.Float32BufferAttribute(mergedPositions, 3));
+    mergedGeo.computeVertexNormals();
+    const mergedMics = new THREE.Mesh(mergedGeo);
+    mergedMics.name = 'obj__white_mic_mat';
+
+    group.add(boardSlab, mergedMics);
 
     const { substrateCount } = tagBoardSubstrateMeshes(group, { width: 40, height: 40 });
     expect(substrateCount).toBe(1);
     expect(boardSlab.userData.isPcbSubstrate).toBe(true);
-    expect(micPart.userData.isPcbSubstrate).toBe(false);
+    expect(mergedMics.userData.isPcbSubstrate).toBe(false);
+
+    // 验证多材质单对象 OBJ（以嘉立创 10-mil 单位导出：40mm ≈ 157.48 单位）自动拆分 + 自动缩放 + 保留元器件可见
+    const { loadLooseObjFiles } = await import('../three/modelLoader');
+    const { prepareOverlayOnGerber } = await import('../three/stepLoader');
+    const s = 1 / 0.254; // 10-mil units
+    const objText = [
+      'usemtl BoardMat',
+      `v ${0} ${0} 0`,
+      `v ${40 * s} ${0} 0`,
+      `v ${40 * s} ${40 * s} 0`,
+      `v ${0} ${40 * s} 0`,
+      'f 1 2 3',
+      'f 1 3 4',
+      'usemtl MicMat',
+      `v ${5 * s} ${5 * s} ${1.6 * s}`,
+      `v ${8.5 * s} ${5 * s} ${1.6 * s}`,
+      `v ${8.5 * s} ${7.6 * s} ${1.6 * s}`,
+      `v ${5 * s} ${7.6 * s} ${1.6 * s}`,
+      'f 5 6 7',
+      'f 5 7 8',
+    ].join('\n');
+    const objFile = new File([objText], 'MicBoard.obj', { type: 'text/plain' });
+    const loadedObj = await loadLooseObjFiles(objFile);
+    const prepared = prepareOverlayOnGerber(loadedObj.group, 40, 40, true, 0, false);
+
+    expect(prepared.detectedScale).toBeCloseTo(0.254, 3);
+    expect(prepared.hiddenSubstrateCount).toBe(1);
+    expect(prepared.visibleMeshCount).toBe(1);
+    loadedObj.dispose();
   });
 });
