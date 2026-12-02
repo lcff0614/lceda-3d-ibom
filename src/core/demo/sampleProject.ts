@@ -1,0 +1,63 @@
+/**
+ * 内置嘉立创风格示例工程：TLV320ADC6140 四通道音频 ADC 评估板
+ * 数据直接以真实嘉立创 BOM CSV（含合并位号）和 PickAndPlace TSV 格式提供，
+ * 加载时完整走一遍自动化解析与融合流水线。
+ */
+
+export const DEMO_PROJECT_NAME = 'AudioADC-TLV320-Rev2.1 (演示工程)';
+
+export const DEMO_BOM_CSV = `Comment,Designator,Footprint,LCSC Part #,Manufacturer Part,Manufacturer,Quantity
+TLV320ADC6140IRTER,U1,WQFN-24_L4.0-W4.0-P0.50,C2682552,TLV320ADC6140IRTER,TI,1
+RT9080-33GJ5,U2,SOT-23-5,C841192,RT9080-33GJ5,Richtek,1
+TYPE-C-16P,J1,USB-C-SMD_TYPE-C-16P,C2765186,TYPE-C-31-M-12,Korean Hroparts,1
+HDR-1x6-2.54mm,J2,HDR-TH_1x6_P2.54mm,C124378,PZ254V-11-06P,BOOMELE,1
+100nF 50V X7R,"C1,C2,C3,C4,C7,C8,C11,C12",C0603,C14663,CL10B104KB8NNNC,Samsung,8
+10uF 16V X5R,"C5,C6,C9,C10",C0805,C15850,CL21A106KAYNNNE,Samsung,4
+10kΩ ±1%,"R1,R2,R3,R4",R0603,C25804,0603WAF1002T5E,UNI-ROYAL,4
+5.1kΩ ±1%,"R5,R6",R0603,C23186,0603WAF5101T5E,UNI-ROYAL,2
+1kΩ ±1%,"R7,R8",R0603,C21190,0603WAF1001T5E,UNI-ROYAL,2
+22Ω ±1%,"R9,R10",R0402,C25092,0402WGF220JTCE,UNI-ROYAL,2
+10uH 1.2A,L1,SMD-3225,C167220,SWPA3015S100MT,Sunlord,1
+24.576MHz 12pF,Y1,SMD-3225,C394964,X322524576MSB4SI,YXC,1
+LED 翠绿,LED1,LED0603,C72043,19-217/GHC-YR1S2/3T,Everlight,1
+轻触开关,SW1,SW-SMD_4.2x3.2,C318884,TS-1187A-B-A-B,XKB,1
+TVS USBLC6-2SC6,D1,SOT-23-6,C7519,USBLC6-2SC6,ST,1
+测试点 1.2mm,"TP1,TP2,TP3",TESTPOINT-1.2,C2906172,TP-1.2MM,Generic,3
+`;
+
+export const DEMO_CPL_TSV = `Designator\tVal\tPackage\tMid X\tMid Y\tRotation\tLayer
+J1\tTYPE-C-16P\tUSB-C-SMD_TYPE-C-16P\t-28.5mm\t0.0mm\t90\tTop
+J2\tHDR-1x6-2.54mm\tHDR-TH_1x6_P2.54mm\t21.0mm\t17.5mm\t0\tTop
+U1\tTLV320ADC6140IRTER\tWQFN-24_L4.0-W4.0-P0.50\t2.5mm\t1.5mm\t0\tTop
+U2\tRT9080-33GJ5\tSOT-23-5\t-13.5mm\t8.5mm\t180\tTop
+D1\tUSBLC6-2SC6\tSOT-23-6\t-19.5mm\t0.0mm\t0\tTop
+Y1\t24.576MHz\tSMD-3225\t2.5mm\t-9.2mm\t0\tTop
+L1\t10uH\tSMD-3225\t-13.5mm\t-7.5mm\t90\tTop
+SW1\tRESET\tSW-SMD_4.2x3.2\t23.5mm\t-13.5mm\t0\tTop
+LED1\tPWR_GREEN\tLED0603\t-20.5mm\t14.5mm\t0\tTop
+C1\t100nF\tC0603\t-4.2mm\t5.5mm\t90\tTop
+C2\t100nF\tC0603\t9.4mm\t5.5mm\t90\tTop
+C3\t100nF\tC0603\t-4.2mm\t-2.5mm\t90\tTop
+C4\t100nF\tC0603\t9.4mm\t-2.5mm\t90\tTop
+C5\t10uF\tC0805\t-18.0mm\t8.5mm\t90\tTop
+C6\t10uF\tC0805\t-9.0mm\t8.5mm\t90\tTop
+C9\t10uF\tC0805\t-9.0mm\t-7.5mm\t0\tTop
+C10\t10uF\tC0805\t14.5mm\t1.5mm\t90\tTop
+R1\t10k\tR0603\t13.5mm\t9.5mm\t0\tTop
+R2\t10k\tR0603\t13.5mm\t6.8mm\t0\tTop
+R3\t10k\tR0603\t18.5mm\t-5.5mm\t90\tTop
+R4\t10k\tR0603\t22.0mm\t-5.5mm\t90\tTop
+R5\t5.1k\tR0603\t-22.2mm\t-5.2mm\t90\tTop
+R6\t5.1k\tR0603\t-22.2mm\t5.2mm\t90\tTop
+R7\t1k\tR0603\t-16.5mm\t14.5mm\t0\tTop
+R8\t1k\tR0603\t17.5mm\t-13.5mm\t0\tTop
+R9\t22R\tR0402\t-13.0mm\t1.4mm\t0\tTop
+R10\t22R\tR0402\t-13.0mm\t-1.4mm\t0\tTop
+C7\t100nF\tC0603\t0.5mm\t1.5mm\t0\tBottom
+C8\t100nF\tC0603\t4.5mm\t1.5mm\t0\tBottom
+C11\t100nF\tC0603\t2.5mm\t5.2mm\t90\tBottom
+C12\t100nF\tC0603\t-13.5mm\t8.5mm\t0\tBottom
+TP1\tTP_3V3\tTESTPOINT-1.2\t-5.5mm\t-14.5mm\t0\tBottom
+TP2\tTP_GND\tTESTPOINT-1.2\t0.0mm\t-14.5mm\t0\tBottom
+TP3\tTP_MCLK\tTESTPOINT-1.2\t5.5mm\t-14.5mm\t0\tBottom
+`;

@@ -1,0 +1,105 @@
+export type BoardLayer = 'TOP' | 'BOTTOM';
+
+export type ModelAxisMode = 'XY' | 'XZ';
+
+export interface ComponentEntity {
+  designator: string;        // 唯一主键，如 "U3", "C12"
+  // 来自 BOM
+  comment: string;           // 器件值/型号，如 "100nF", "TLV320ADC6140"
+  footprint: string;         // 封装，如 "C0603", "WQFN-24"
+  lcscPart: string;          // 立创货号，如 "C14663" (无则为空字符串)
+  manufacturerPart?: string; // 厂商型号
+  manufacturer?: string;     // 制造商
+  description?: string;      // 补充说明
+  // 来自坐标文件 (统一归一化为 mm)
+  x: number;
+  y: number;
+  rotation: number;          // 角度 0-360
+  layer: BoardLayer;
+  // 系统自动推导的渲染辅助属性
+  estimatedSize: { w: number; h: number }; // 由封装名正则估算的碰撞盒尺寸 (mm)
+  has3DModel?: boolean;      // 可选标记
+  unmatchedBom?: boolean;    // 仅出现在坐标文件而未匹配到 BOM
+}
+
+export interface BomRawRecord {
+  designator: string;
+  comment: string;
+  footprint: string;
+  lcscPart: string;
+  manufacturerPart?: string;
+  manufacturer?: string;
+  description?: string;
+}
+
+export interface CplRawRecord {
+  designator: string;
+  x: number;
+  y: number;
+  rotation: number;
+  layer: BoardLayer;
+  comment?: string;
+  footprint?: string;
+}
+
+export interface AlignmentTransform {
+  offsetX: number;
+  offsetY: number;
+  scale: number;             // 默认 1.0 (若模型单位与坐标不一致可自动缩放)
+  flipY: boolean;            // 嘉立创与 Three.js 坐标系 Y 轴适配
+  boardThickness: number;    // 默认 1.6mm，可从 3D 模型自动估算或手动改
+  axisMode: ModelAxisMode;   // 模型原始朝向 (XY 平面 Z 为厚度，或 XZ 平面 Y 为厚度)
+  hitboxOpacity: number;     // 碰撞盒透明度 0.1 - 1.0
+}
+
+export interface BomGroup {
+  groupKey: string;          // 优先使用立创货号，否则 comment + footprint
+  lcscPart: string;
+  comment: string;
+  footprint: string;
+  manufacturerPart?: string;
+  designators: string[];
+  components: ComponentEntity[];
+}
+
+export interface LoadedFileStatus {
+  modelFileName: string | null;
+  modelType: 'obj-zip' | 'obj' | 'step' | 'demo' | null;
+  bomFileName: string | null;
+  bomEncoding?: string;
+  bomCount: number;
+  cplFileName: string | null;
+  cplEncoding?: string;
+  cplCount: number;
+}
+
+export interface MergeDiagnostics {
+  totalComponents: number;
+  matchedCount: number;
+  cplOnlyDesignators: string[];
+  bomOnlyDesignators: string[];
+}
+
+export type CalibrationStep = 'idle' | 'pick-point-1' | 'pick-point-2';
+
+export interface CalibrationPointPair {
+  designator: string;
+  cad: { x: number; y: number };
+  mesh: { x: number; y: number } | null;
+}
+
+export interface CalibrationState {
+  step: CalibrationStep;
+  point1: CalibrationPointPair | null;
+  point2: CalibrationPointPair | null;
+}
+
+export interface BoardBounds {
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+  width: number;
+  height: number;
+  thickness: number;
+}
