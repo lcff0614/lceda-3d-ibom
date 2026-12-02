@@ -54,7 +54,7 @@ export interface ComponentEntity {
   estimatedSize: { w: number; h: number }; // 由封装名正则估算的尺寸 (mm)
   pads?: ComponentPadShape[]; // 从 Gerber 提取的真实焊盘/通孔形状 (CAD mm 坐标)
   has3DModel?: boolean;       // 是否已有 3D 元件模型
-  modelSource?: 'lceda-3d' | 'online-kicad' | 'none';
+  modelSource?: 'lceda-3d' | 'lceda-cloned' | 'online-kicad' | 'none';
   unmatchedBom?: boolean;    // 仅出现在坐标文件而未匹配到 BOM
 }
 
@@ -112,6 +112,8 @@ export type SurfaceFinishId = 'enig' | 'hasl';
 
 export type MissingModelStrategy = 'empty' | 'online';
 
+export type ComponentVisibilityMode = 'soldered-only' | 'all' | 'none';
+
 export interface PcbAppearance {
   preset: PcbColorPresetId;
   customHex: string;
@@ -121,6 +123,7 @@ export interface PcbAppearance {
   showSilkscreen: boolean;
   showDrills: boolean;
   show3DComponents: boolean;
+  componentVisibilityMode: ComponentVisibilityMode;
   hideSourceBoard: boolean;
   missingModelStrategy: MissingModelStrategy;
   overlayRotateZ: 0 | 90 | 180 | 270;
@@ -138,6 +141,8 @@ export interface ComponentOverlayStats {
   visibleMeshCount: number;
   hiddenSubstrateCount: number;
   detectedScale: number;
+  boundComponentCount?: number;
+  siblingClonedCount?: number;
 }
 
 export interface LoadedFileStatus {

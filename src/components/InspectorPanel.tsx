@@ -297,6 +297,8 @@ export const InspectorPanel: React.FC = () => {
                   <span className="spec-val">
                     {selected.modelSource === 'lceda-3d' ? (
                       <span style={{ color: '#34d399', fontSize: 12 }}>LCEDA 导出模型</span>
+                    ) : selected.modelSource === 'lceda-cloned' ? (
+                      <span style={{ color: '#34d399', fontSize: 12 }}>LCEDA 同封装补齐</span>
                     ) : selected.modelSource === 'online-kicad' ? (
                       <span style={{ color: '#38bdf8', fontSize: 12 }}>联网匹配 (KiCad)</span>
                     ) : (

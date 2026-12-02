@@ -698,8 +698,83 @@ export function assignGerberPadsToComponents(
   assignLayerPads(topPads, 'TOP');
   assignLayerPads(bottomPads, 'BOTTOM');
 
-  return components.map((comp) => ({
-    ...comp,
-    pads: assignedByDesignator.get(comp.designator) ?? [],
-  }));
+  // 若 Gerber ZIP 内含嘉立创专业版 FlyingProbeTesting.json，直接按精确 PIN_NAME 归属焊盘（0 误匹配）
+  const fpAssigned = new Map<string, ComponentPadShape[]>();
+  if (board.flyingProbePins && board.flyingProbePins.length > 0) {
+    const seenKey = new Set<string>();
+    for (const pin of board.flyingProbePins) {
+      const layersToEmit: BoardLayer[] = pin.isThroughHole ? ['TOP', 'BOTTOM'] : [pin.layer];
+      for (const layer of layersToEmit) {
+        const dedupKey = `${pin.designator}|${layer}|${pin.gx.toFixed(2)}|${pin.gy.toFixed(2)}`;
+        if (seenKey.has(dedupKey)) continue;
+        seenKey.add(dedupKey);
+
+        // 对异形多边形焊盘（如麦克风声孔环 'P'），优先采用同坐标处 Gerber 阻焊层的真实多边形几何
+        const sidePool = layer === 'TOP' ? topPads : bottomPads;
+        let matchedGerberGeo: PadGeometry2D | null = null;
+        if (pin.shape === 'P') {
+          let bestD = 0.25;
+          for (const gp of sidePool) {
+            const d = Math.hypot(gp.gx - pin.gx, gp.gy - pin.gy);
+            if (d < bestD) {
+              bestD = d;
+              matchedGerberGeo = gp.geometry;
+            }
+          }
+        }
+
+        const geo: PadGeometry2D =
+          matchedGerberGeo ??
+          (pin.shape === 'C'
+            ? {
+                kind: 'circle',
+                x: pin.gx,
+                y: pin.gy,
+                diameter: Math.max(pin.sizeX, pin.sizeY),
+                holeDiameter: pin.holeSize > 0.05 ? pin.holeSize : undefined,
+              }
+            : pin.shape === 'O'
+            ? {
+                kind: 'obround',
+                x: pin.gx,
+                y: pin.gy,
+                width: pin.sizeX,
+                height: pin.sizeY,
+                rotation: pin.angle,
+                holeDiameter: pin.holeSize > 0.05 ? pin.holeSize : undefined,
+              }
+            : {
+                kind: 'rect',
+                x: pin.gx,
+                y: pin.gy,
+                width: pin.sizeX,
+                height: pin.sizeY,
+                rotation: pin.angle,
+                holeDiameter: pin.holeSize > 0.05 ? pin.holeSize : undefined,
+              });
+
+        let list = fpAssigned.get(pin.designator);
+        if (!list) {
+          list = [];
+          fpAssigned.set(pin.designator, list);
+        }
+        list.push({
+          layer,
+          isThroughHole: pin.isThroughHole,
+          geometry: gerberGeometryToCad(geo, board, alignment),
+        });
+      }
+    }
+  }
+
+  return components.map((comp) => {
+    const exactFp = fpAssigned.get(comp.designator);
+    return {
+      ...comp,
+      pads:
+        exactFp && exactFp.length > 0
+          ? exactFp
+          : assignedByDesignator.get(comp.designator) ?? [],
+    };
+  });
 }

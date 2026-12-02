@@ -117,6 +117,7 @@ export const DEFAULT_PCB_APPEARANCE: PcbAppearance = {
   showSilkscreen: true,
   showDrills: true,
   show3DComponents: true,
+  componentVisibilityMode: 'soldered-only',
   hideSourceBoard: true,
   missingModelStrategy: 'empty',
   overlayRotateZ: 0,

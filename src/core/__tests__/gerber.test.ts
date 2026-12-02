@@ -433,4 +433,93 @@ describe('Gerber Pad & Through-Hole Extraction + Online 3D Resolver', () => {
     expect(prepared.visibleMeshCount).toBe(1);
     loadedObj.dispose();
   });
+
+  it('binds 3D meshes per designator, auto-clones missing same-footprint siblings (R6/R7), and enforces soldered-only visibility', async () => {
+    const {
+      applyComponentVisibility,
+      bindOverlayMeshesToComponents,
+      cloneSiblingModelsForMissingComponents,
+    } = await import('../three/stepLoader');
+    const THREE = await import('three');
+
+    const overlay = new THREE.Group();
+    const r5Mesh = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.8, 0.45));
+    r5Mesh.position.set(-2.72, 5.4, -1.03);
+    r5Mesh.name = 'r5_body';
+    overlay.add(r5Mesh);
+
+    const comps: ComponentEntity[] = [
+      {
+        designator: 'R5',
+        comment: '10k',
+        footprint: 'R0603',
+        lcscPart: 'C25804',
+        x: -2.72,
+        y: 5.4,
+        rotation: 180,
+        layer: 'BOTTOM',
+        estimatedSize: { w: 1.7, h: 0.9 },
+      },
+      {
+        designator: 'R6',
+        comment: '10k',
+        footprint: 'R0603',
+        lcscPart: 'C25804',
+        x: 1.6,
+        y: 6.0,
+        rotation: 270,
+        layer: 'BOTTOM',
+        estimatedSize: { w: 1.7, h: 0.9 },
+      },
+    ];
+
+    const bound = bindOverlayMeshesToComponents(overlay, comps, 0, 0, 1, false);
+    expect(bound.has('R5')).toBe(true);
+    expect(bound.has('R6')).toBe(false);
+
+    const { group: siblingGroup, clonedDesignators } = cloneSiblingModelsForMissingComponents(
+      overlay,
+      bound,
+      comps,
+      0,
+      0,
+      1,
+      false
+    );
+    expect(Array.from(clonedDesignators)).toEqual(['R6']);
+
+    const root = new THREE.Group();
+    root.add(overlay, siblingGroup);
+    root.updateMatrixWorld(true);
+
+    // 验证 R6 克隆体已精确旋转 90° (180° -> 270°) 并落在 (1.60, 6.00)
+    const r6Box = new THREE.Box3();
+    root.traverse((o) => {
+      if (o instanceof THREE.Mesh && o.userData.boundDesignator === 'R6') {
+        r6Box.union(new THREE.Box3().setFromObject(o));
+      }
+    });
+    const r6Center = new THREE.Vector3();
+    const r6Size = new THREE.Vector3();
+    r6Box.getCenter(r6Center);
+    r6Box.getSize(r6Size);
+    expect(r6Center.x).toBeCloseTo(1.6, 2);
+    expect(r6Center.y).toBeCloseTo(6.0, 2);
+    expect(r6Size.x).toBeCloseTo(0.8, 2);
+    expect(r6Size.y).toBeCloseTo(1.6, 2);
+
+    // 未焊接时全部隐藏，标记 R6 已焊后仅显示 R6
+    applyComponentVisibility(root, {}, 'soldered-only', true);
+    expect(r5Mesh.visible).toBe(false);
+
+    applyComponentVisibility(root, { R6: true }, 'soldered-only', true);
+    expect(r5Mesh.visible).toBe(false);
+    let r6Visible = false;
+    root.traverse((o) => {
+      if (o instanceof THREE.Mesh && o.userData.boundDesignator === 'R6') {
+        r6Visible = o.visible;
+      }
+    });
+    expect(r6Visible).toBe(true);
+  });
 });

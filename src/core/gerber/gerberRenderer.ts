@@ -28,6 +28,20 @@ import {
 import { extractBoardOutline, type ExtractedBoardOutline, type Point2D } from './outlineExtractor';
 import { resolvePcbTheme } from './pcbThemes';
 
+export interface FlyingProbePin {
+  designator: string;
+  pinName: string;
+  gx: number;
+  gy: number;
+  layer: 'TOP' | 'BOTTOM';
+  isThroughHole: boolean;
+  shape: 'R' | 'C' | 'O' | 'P';
+  sizeX: number;
+  sizeY: number;
+  holeSize: number;
+  angle: number;
+}
+
 export interface GerberBoardData {
   sourceName: string;
   topCopper: ParsedGerberLayer | null;
@@ -38,6 +52,7 @@ export interface GerberBoardData {
   bottomSilk: ParsedGerberLayer | null;
   outlineLayer: ParsedGerberLayer | null;
   drills: DrillFeature[];
+  flyingProbePins?: FlyingProbePin[];
   outline: ExtractedBoardOutline;
   bounds: GerberBounds2D;
   center: { x: number; y: number };
@@ -184,12 +199,86 @@ function mergeParsedLayers(a: ParsedGerberLayer, b: ParsedGerberLayer): ParsedGe
   };
 }
 
+function parseFlyingProbeJson(jsonText: string): FlyingProbePin[] {
+  try {
+    const data = JSON.parse(jsonText);
+    const fields: string[] = Array.isArray(data?.pins?.fields) ? data.pins.fields : [];
+    const rows: unknown[][] = Array.isArray(data?.pins?.rows) ? data.pins.rows : [];
+    if (fields.length === 0 || rows.length === 0) return [];
+
+    const unit = String(data.lengthUnit ?? 'mm').toLowerCase();
+    const scale = unit === 'mil' ? 0.0254 : unit === 'in' || unit === 'inch' ? 25.4 : 1.0;
+
+    const idx = (name: string) => fields.indexOf(name);
+    const iName = idx('PIN_NAME');
+    const iX = idx('PIN_X');
+    const iY = idx('PIN_Y');
+    const iLayer = idx('LAYER');
+    const iType = idx('PIN_TYPE');
+    const iShape = idx('PAD_SHAPE');
+    const iSX = idx('PAD_SIZEX');
+    const iSY = idx('PAD_SIZEY');
+    const iHole = idx('HOLE_SIZE');
+    const iAngle = idx('PAD_ANGLE');
+
+    if (iName < 0 || iX < 0 || iY < 0) return [];
+
+    const pins: FlyingProbePin[] = [];
+    for (const row of rows) {
+      const pinName = String(row[iName] ?? '').trim();
+      if (!pinName) continue;
+      // 嘉立创格式为 "C1_1", "M1_3", "J1_10", "TP1_1"
+      const des = pinName.split('_')[0].toUpperCase();
+      if (!des) continue;
+
+      const gx = Number(row[iX]) * scale;
+      const gy = Number(row[iY]) * scale;
+      if (!Number.isFinite(gx) || !Number.isFinite(gy)) continue;
+
+      const rawLayer = String(row[iLayer] ?? 'T').toUpperCase();
+      const layer: 'TOP' | 'BOTTOM' = rawLayer.startsWith('B') ? 'BOTTOM' : 'TOP';
+      const rawType = String(row[iType] ?? '').toUpperCase();
+      const holeSize = iHole >= 0 ? (Number(row[iHole]) || 0) * scale : 0;
+      const isThroughHole = rawType === 'DIP' || rawType === 'TH' || holeSize > 0.05;
+      const rawShape = String(row[iShape] ?? 'R').toUpperCase();
+      const shape: 'R' | 'C' | 'O' | 'P' =
+        rawShape === 'C' || rawShape === 'O' || rawShape === 'P' ? rawShape : 'R';
+      const sizeX = iSX >= 0 ? Math.abs(Number(row[iSX]) || 0) * scale : 0.8;
+      const sizeY = iSY >= 0 ? Math.abs(Number(row[iSY]) || 0) * scale : sizeX;
+      const angle = iAngle >= 0 ? Number(row[iAngle]) || 0 : 0;
+
+      // 跳过纯声孔/无铜机械孔占位 (PAD_SIZEX == HOLE_SIZE 且 pin 为 999)
+      if (pinName.endsWith('_999') && holeSize > 0 && Math.abs(sizeX - holeSize) < 0.05) {
+        continue;
+      }
+
+      pins.push({
+        designator: des,
+        pinName,
+        gx,
+        gy,
+        layer,
+        isThroughHole,
+        shape,
+        sizeX: Math.max(sizeX, 0.2),
+        sizeY: Math.max(sizeY, 0.2),
+        holeSize,
+        angle,
+      });
+    }
+    return pins;
+  } catch {
+    return [];
+  }
+}
+
 /**
  * 解析嘉立创 / KiCad / Altium 导出的 Gerber.zip 压缩包
  */
 export async function parseGerberZip(zipFile: File): Promise<GerberBoardData> {
   const zip = await JSZip.loadAsync(zipFile);
   const entries: RawGerberEntry[] = [];
+  let flyingProbePins: FlyingProbePin[] | undefined;
 
   for (const [path, entry] of Object.entries(zip.files)) {
     if (entry.dir) continue;
@@ -197,6 +286,14 @@ export async function parseGerberZip(zipFile: File): Promise<GerberBoardData> {
 
     const baseName = path.split('/').pop() ?? path;
     const lower = baseName.toLowerCase();
+
+    if (lower === 'flyingprobetesting.json') {
+      const jsonText = await entry.async('text');
+      const parsed = parseFlyingProbeJson(jsonText);
+      if (parsed.length > 0) flyingProbePins = parsed;
+      continue;
+    }
+
     if (lower.endsWith('.csv') || lower.endsWith('.pdf') || lower.endsWith('.png') || lower.endsWith('.jpg')) {
       continue;
     }
@@ -210,7 +307,11 @@ export async function parseGerberZip(zipFile: File): Promise<GerberBoardData> {
     }
   }
 
-  return buildGerberBoardFromEntries(zipFile.name, entries);
+  const board = buildGerberBoardFromEntries(zipFile.name, entries);
+  if (flyingProbePins) {
+    board.flyingProbePins = flyingProbePins;
+  }
+  return board;
 }
 
 /**

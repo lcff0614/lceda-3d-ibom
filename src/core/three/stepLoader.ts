@@ -256,19 +256,53 @@ export function tagBoardSubstrateMeshes(
       meshMinXY <= refMinSpan * 1.28 &&
       meshMaxXY <= refMaxSpan * 1.28;
 
-    if (!isFlatSlab || !spanMatchesBoard) return;
+    if (!isFlatSlab) return;
+
+    // OBJ 导出的整板平铺 2D 丝印/铜皮层（厚度 <= 0.08mm 且跨度 >= 45% 板宽）直接归类为原基板层
+    const isFlatBoardOverlayPlane =
+      size.z <= 0.08 && meshMaxXY >= refMinSpan * 0.45 && meshMinXY >= refMinSpan * 0.28;
+
+    if (!isFlatBoardOverlayPlane && !spanMatchesBoard) return;
 
     const horizArea = computeHorizontalProjectedArea(obj);
     const areaRatio = horizArea / refArea;
 
-    // 真实基板（单面 >= 0.45，双面 ~1.8-2.0），分散在板面各处的元器件合批网格通常 < 0.22
-    const isSubstrate = areaRatio >= 0.42 || (nameLooksLikeBoard && areaRatio >= 0.24);
+    // 真实基板（单面 >= 0.45，双面 ~1.8-2.0），或整板 2D 丝印/铜皮平面
+    const isSubstrate =
+      isFlatBoardOverlayPlane ||
+      (spanMatchesBoard && (areaRatio >= 0.42 || (nameLooksLikeBoard && areaRatio >= 0.24)));
+
     if (isSubstrate) {
       obj.userData.isPcbSubstrate = true;
       substrateMeshes.push(obj);
-      substrateBox.union(box);
+      // 仅用真实厚板体（或大面积基板）作为对齐锚框，避免局部丝印拉偏中心
+      if (spanMatchesBoard && areaRatio >= 0.35) {
+        substrateBox.union(box);
+      }
     }
   });
+
+  // Pass 2: 识别 EasyEDA OBJ 中单独拆出的 PCB 垂直侧边切边墙 (FR4 边壁：XY 与板框一致且 Z 严格落在基板厚度内)
+  if (!substrateBox.isEmpty()) {
+    for (const obj of allMeshes) {
+      if (obj.userData.isPcbSubstrate) continue;
+      const box = new THREE.Box3().setFromObject(obj);
+      if (box.isEmpty()) continue;
+      const size = new THREE.Vector3();
+      box.getSize(size);
+      const meshMinXY = Math.min(size.x, size.y);
+      const meshMaxXY = Math.max(size.x, size.y);
+      const matchesBoardEdgeXY =
+        Math.abs(meshMinXY - refMinSpan) <= Math.max(1.5, refMinSpan * 0.06) &&
+        Math.abs(meshMaxXY - refMaxSpan) <= Math.max(1.5, refMaxSpan * 0.06);
+      const insideBoardZ =
+        box.min.z >= substrateBox.min.z - 0.18 && box.max.z <= substrateBox.max.z + 0.18;
+      if (matchesBoardEdgeXY && insideBoardZ) {
+        obj.userData.isPcbSubstrate = true;
+        substrateMeshes.push(obj);
+      }
+    }
+  }
 
   // 安全保护：如果整个文件只有融合在一起的网格（全部被标成了基板），宁可保留也不全部隐藏
   if (substrateMeshes.length > 0 && substrateMeshes.length >= allMeshes.length) {
@@ -276,14 +310,14 @@ export function tagBoardSubstrateMeshes(
       m.userData.isPcbSubstrate = false;
     }
     return {
-      substrateBox,
+      substrateBox: substrateBox.isEmpty() ? null : substrateBox,
       substrateCount: 0,
       totalMeshCount: allMeshes.length,
     };
   }
 
   return {
-    substrateBox: substrateMeshes.length > 0 ? substrateBox : null,
+    substrateBox: !substrateBox.isEmpty() ? substrateBox : null,
     substrateCount: substrateMeshes.length,
     totalMeshCount: allMeshes.length,
   };
@@ -442,55 +476,311 @@ export function prepareOverlayOnGerber(
   };
 }
 
+export interface BindableComponentInfo {
+  designator: string;
+  comment: string;
+  footprint: string;
+  lcscPart: string;
+  x: number;
+  y: number;
+  rotation: number;
+  layer: 'TOP' | 'BOTTOM';
+  estimatedSize: { w: number; h: number };
+}
+
 /**
- * 探测哪些元器件位置已被 LCEDA 导出的 3D 元件模型覆盖（供联网补齐跳过已有模型、及 Inspector 状态显示）
+ * 将 3D 元件层（OBJ / STEP）中的每个非基板网格精确绑定到对应的位号 (designator)，
+ * 使每个元器件可以随焊接状态独立显隐（未焊隐藏、已焊显示），并为同封装缺失器件提供克隆源！
+ */
+export function bindOverlayMeshesToComponents(
+  overlayRoot: THREE.Object3D,
+  components: BindableComponentInfo[],
+  offsetX: number,
+  offsetY: number,
+  scale: number,
+  flipY: boolean
+): Map<string, THREE.Mesh[]> {
+  const boundMap = new Map<string, THREE.Mesh[]>();
+  if (components.length === 0) return boundMap;
+
+  overlayRoot.updateMatrixWorld(true);
+
+  const compPositions = components.map((c) => {
+    const signedY = flipY ? -c.y : c.y;
+    const wx = c.x * scale + offsetX;
+    const wy = signedY * scale + offsetY;
+    const isTestPoint = /^TP\d*/i.test(c.designator);
+    const maxRadius = Math.max(
+      Math.hypot(c.estimatedSize.w, c.estimatedSize.h) * 0.65 * scale + 0.85,
+      1.6
+    );
+    return { comp: c, wx, wy, isTestPoint, maxRadius };
+  });
+
+  overlayRoot.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh)) return;
+    if (obj.userData.isPcbSubstrate) {
+      obj.userData.boundDesignator = undefined;
+      return;
+    }
+
+    obj.userData.isOverlayPart = true;
+    obj.userData.boundDesignator = undefined;
+
+    const box = new THREE.Box3().setFromObject(obj);
+    if (box.isEmpty()) return;
+
+    const center = new THREE.Vector3();
+    box.getCenter(center);
+
+    let bestDes: string | null = null;
+    let bestScore = Infinity;
+
+    for (const info of compPositions) {
+      if (info.isTestPoint) continue;
+
+      const onExpectedSide =
+        info.comp.layer === 'TOP' ? center.z >= -0.45 : center.z <= 0.45;
+      if (!onExpectedSide) continue;
+
+      const dist = Math.hypot(center.x - info.wx, center.y - info.wy);
+      // 同时检查网格中心是否落在组件包络内，防止麦克风等偏心封装漏绑
+      const insideExpanded =
+        center.x >= info.wx - info.maxRadius &&
+        center.x <= info.wx + info.maxRadius &&
+        center.y >= info.wy - info.maxRadius &&
+        center.y <= info.wy + info.maxRadius;
+
+      if (!insideExpanded || dist > info.maxRadius) continue;
+
+      if (dist < bestScore) {
+        bestScore = dist;
+        bestDes = info.comp.designator;
+      }
+    }
+
+    if (bestDes) {
+      obj.userData.boundDesignator = bestDes;
+      let list = boundMap.get(bestDes);
+      if (!list) {
+        list = [];
+        boundMap.set(bestDes, list);
+      }
+      list.push(obj);
+    }
+  });
+
+  return boundMap;
+}
+
+function getDesignatorPrefix(designator: string): string {
+  const m = designator.match(/^([A-Z]+)/i);
+  return (m ? m[1] : designator).toUpperCase();
+}
+
+/**
+ * 同板同封装 3D 元件克隆补齐：
+ * 当 LCEDA 导出的 OBJ/STEP 中漏掉了部分器件（例如 R6 / R7 未导出，但同板 R1~R5 / R8 已有真实 0603 模型），
+ * 自动从同板上同货号/同封装的已有 LCEDA 3D 模型克隆一份并精确摆放到缺失位号的坐标与旋转角！
+ */
+export function cloneSiblingModelsForMissingComponents(
+  overlayRoot: THREE.Object3D,
+  boundMap: Map<string, THREE.Mesh[]>,
+  components: BindableComponentInfo[],
+  offsetX: number,
+  offsetY: number,
+  scale: number,
+  flipY: boolean
+): { group: THREE.Group; clonedDesignators: Set<string> } {
+  const cloneRoot = new THREE.Group();
+  cloneRoot.name = 'lceda-sibling-cloned-components';
+  const clonedDesignators = new Set<string>();
+
+  if (boundMap.size === 0) {
+    return { group: cloneRoot, clonedDesignators };
+  }
+
+  overlayRoot.updateMatrixWorld(true);
+
+  const compByDes = new Map<string, BindableComponentInfo>();
+  for (const c of components) {
+    compByDes.set(c.designator, c);
+  }
+
+  const donors: Array<{ comp: BindableComponentInfo; meshes: THREE.Mesh[] }> = [];
+  for (const [des, meshes] of boundMap.entries()) {
+    const c = compByDes.get(des);
+    if (c && meshes.length > 0) {
+      donors.push({ comp: c, meshes });
+    }
+  }
+
+  const findDonor = (target: BindableComponentInfo) => {
+    const tFp = target.footprint.trim().toUpperCase();
+    const tLcsc = target.lcscPart.trim().toUpperCase();
+    const tPrefix = getDesignatorPrefix(target.designator);
+
+    // 1. 同立创货号 + 同封装
+    if (tLcsc) {
+      const m1 = donors.find(
+        (d) =>
+          d.comp.lcscPart.trim().toUpperCase() === tLcsc &&
+          (!tFp || d.comp.footprint.trim().toUpperCase() === tFp)
+      );
+      if (m1) return m1;
+    }
+
+    // 2. 同封装 + 同位号前缀 (如 R6/R7 匹配 R1/R5 的 R0603，不误匹配 C0603)
+    if (tFp) {
+      const m2 = donors.find(
+        (d) =>
+          d.comp.footprint.trim().toUpperCase() === tFp &&
+          getDesignatorPrefix(d.comp.designator) === tPrefix
+      );
+      if (m2) return m2;
+    }
+
+    // 3. 仅同立创货号
+    if (tLcsc) {
+      const m3 = donors.find((d) => d.comp.lcscPart.trim().toUpperCase() === tLcsc);
+      if (m3) return m3;
+    }
+
+    // 4. 同位号前缀 + 相同封装尺寸 (如 R0603 与 0603 命名略有差异)
+    if (['R', 'C', 'L', 'D', 'LED', 'M', 'MIC'].includes(tPrefix)) {
+      const m4 = donors.find(
+        (d) =>
+          getDesignatorPrefix(d.comp.designator) === tPrefix &&
+          Math.abs(d.comp.estimatedSize.w - target.estimatedSize.w) <= 0.15 &&
+          Math.abs(d.comp.estimatedSize.h - target.estimatedSize.h) <= 0.15
+      );
+      if (m4) return m4;
+    }
+
+    return null;
+  };
+
+  for (const target of components) {
+    if (boundMap.has(target.designator)) continue;
+    if (/^TP\d*/i.test(target.designator)) continue;
+
+    const donor = findDonor(target);
+    if (!donor) continue;
+
+    const donorSignedY = flipY ? -donor.comp.y : donor.comp.y;
+    const donorWx = donor.comp.x * scale + offsetX;
+    const donorWy = donorSignedY * scale + offsetY;
+    const donorRotRad = ((flipY ? -donor.comp.rotation : donor.comp.rotation) * Math.PI) / 180;
+
+    const targetSignedY = flipY ? -target.y : target.y;
+    const targetWx = target.x * scale + offsetX;
+    const targetWy = targetSignedY * scale + offsetY;
+    const targetRotRad = ((flipY ? -target.rotation : target.rotation) * Math.PI) / 180;
+
+    // 构造 donor -> 原点 -> target 的精确刚体变换矩阵（ZYX 顺序保证同面严格按 targetRot - donorRot 旋转，跨面正确翻转 Z）
+    const donorFrame = new THREE.Matrix4().compose(
+      new THREE.Vector3(donorWx, donorWy, 0),
+      new THREE.Quaternion().setFromEuler(
+        new THREE.Euler(donor.comp.layer === 'BOTTOM' ? Math.PI : 0, 0, donorRotRad, 'ZYX')
+      ),
+      new THREE.Vector3(1, 1, 1)
+    );
+    const targetFrame = new THREE.Matrix4().compose(
+      new THREE.Vector3(targetWx, targetWy, 0),
+      new THREE.Quaternion().setFromEuler(
+        new THREE.Euler(target.layer === 'BOTTOM' ? Math.PI : 0, 0, targetRotRad, 'ZYX')
+      ),
+      new THREE.Vector3(1, 1, 1)
+    );
+
+    const deltaMatrix = new THREE.Matrix4().multiplyMatrices(
+      targetFrame,
+      donorFrame.clone().invert()
+    );
+
+    const partGroup = new THREE.Group();
+    partGroup.name = `sibling-clone-${target.designator}`;
+
+    for (const srcMesh of donor.meshes) {
+      const worldMat = new THREE.Matrix4().multiplyMatrices(deltaMatrix, srcMesh.matrixWorld);
+      const clone = new THREE.Mesh(srcMesh.geometry, srcMesh.material);
+      clone.name = `${target.designator}__${srcMesh.name}`;
+      clone.matrixAutoUpdate = true;
+      worldMat.decompose(clone.position, clone.quaternion, clone.scale);
+      clone.userData = {
+        isPcbSubstrate: false,
+        isOverlayPart: true,
+        isSiblingClone: true,
+        boundDesignator: target.designator,
+      };
+      partGroup.add(clone);
+    }
+
+    cloneRoot.add(partGroup);
+    clonedDesignators.add(target.designator);
+  }
+
+  return { group: cloneRoot, clonedDesignators };
+}
+
+/**
+ * 实时按焊接状态控制每个 3D 元器件模型的可见性（零重建开销，60fps 即时响应 Space 打卡）：
+ * - 'soldered-only': 未焊接隐藏模型，标记已焊接后立即显示该器件的 3D 模型
+ * - 'all': 全部显示
+ * - 'none': 全部隐藏
+ */
+export function applyComponentVisibility(
+  root: THREE.Object3D | null,
+  solderedMap: Record<string, boolean>,
+  mode: 'soldered-only' | 'all' | 'none',
+  hideSourceBoard: boolean
+) {
+  if (!root) return;
+
+  root.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh)) return;
+
+    if (obj.userData.isPcbSubstrate) {
+      obj.visible = !hideSourceBoard;
+      return;
+    }
+
+    const des = obj.userData.boundDesignator as string | undefined;
+    if (des) {
+      if (mode === 'none') {
+        obj.visible = false;
+      } else if (mode === 'all') {
+        obj.visible = true;
+      } else {
+        obj.visible = Boolean(solderedMap[des]);
+      }
+      return;
+    }
+
+    if (obj.userData.isOverlayPart) {
+      obj.visible = mode === 'all';
+    }
+  });
+}
+
+/**
+ * 探测哪些元器件位置已被 LCEDA 导出的 3D 元件模型覆盖
  */
 export function detectCoveredDesignators(
   overlayRoot: THREE.Object3D,
-  components: Array<{ designator: string; x: number; y: number; layer: 'TOP' | 'BOTTOM' }>,
+  components: BindableComponentInfo[],
   offsetX: number,
   offsetY: number,
   scale: number,
   flipY: boolean
 ): Set<string> {
-  const covered = new Set<string>();
-  overlayRoot.updateMatrixWorld(true);
-
-  const partBoxes: Array<{ minX: number; maxX: number; minY: number; maxY: number; midZ: number }> =
-    [];
-  overlayRoot.traverse((obj) => {
-    if (!(obj instanceof THREE.Mesh)) return;
-    if (obj.userData.isPcbSubstrate) return;
-    if (!obj.visible) return;
-    const b = new THREE.Box3().setFromObject(obj);
-    if (b.isEmpty()) return;
-    partBoxes.push({
-      minX: b.min.x - 0.35,
-      maxX: b.max.x + 0.35,
-      minY: b.min.y - 0.35,
-      maxY: b.max.y + 0.35,
-      midZ: (b.min.z + b.max.z) / 2,
-    });
-  });
-
-  if (partBoxes.length === 0) return covered;
-
-  for (const c of components) {
-    const signedY = flipY ? -c.y : c.y;
-    const wx = c.x * scale + offsetX;
-    const wy = signedY * scale + offsetY;
-    for (const pb of partBoxes) {
-      if (wx >= pb.minX && wx <= pb.maxX && wy >= pb.minY && wy <= pb.maxY) {
-        // 确认在正确板面（或通孔器件跨越正反面）
-        const onExpectedSide =
-          c.layer === 'TOP' ? pb.midZ >= -0.4 : pb.midZ <= 0.4;
-        if (onExpectedSide) {
-          covered.add(c.designator);
-          break;
-        }
-      }
-    }
-  }
-
-  return covered;
+  const bound = bindOverlayMeshesToComponents(
+    overlayRoot,
+    components,
+    offsetX,
+    offsetY,
+    scale,
+    flipY
+  );
+  return new Set(bound.keys());
 }

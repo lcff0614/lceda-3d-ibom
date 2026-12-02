@@ -48,8 +48,10 @@ import {
   solveTwoPointAlignment,
 } from '../three/spatialAligner';
 import {
+  applyComponentVisibility,
   applySubstrateStyle,
-  detectCoveredDesignators,
+  bindOverlayMeshesToComponents,
+  cloneSiblingModelsForMissingComponents,
   loadStepFile,
   prepareOverlayOnGerber,
   tagBoardSubstrateMeshes,
@@ -244,17 +246,22 @@ function composeActiveSceneModel(opts: {
   componentModelType: 'step' | 'obj-zip' | 'obj' | null | undefined;
   onlineModelHandle: OnlineModelsBuildResult | null;
   appearance: PcbAppearance;
-  boardThickness: number;
+  alignment: AlignmentTransform;
+  solderedMap: Record<string, boolean>;
   components: ComponentEntity[];
   modelType: LoadedFileStatus['modelType'];
   isAutoModel: boolean;
 }): {
   handle: LoadedModelHandle | null;
   overlayRoot: THREE.Object3D | null;
+  lcedaBound: Set<string>;
+  siblingCloned: Set<string>;
   overlayStats?: {
     visibleMeshCount: number;
     hiddenSubstrateCount: number;
     detectedScale: number;
+    boundComponentCount: number;
+    siblingClonedCount: number;
   };
 } {
   const {
@@ -263,11 +270,19 @@ function composeActiveSceneModel(opts: {
     componentModelType,
     onlineModelHandle,
     appearance,
-    boardThickness,
+    alignment,
+    solderedMap,
     components,
     modelType,
     isAutoModel,
   } = opts;
+
+  const boardThickness = alignment.boardThickness;
+  const effectiveVisMode = appearance.show3DComponents
+    ? appearance.componentVisibilityMode
+    : 'none';
+  const lcedaBound = new Set<string>();
+  const siblingCloned = new Set<string>();
 
   if (gerberBoard) {
     const gerberHandle = buildGerber3DModel(gerberBoard, appearance, boardThickness);
@@ -286,10 +301,16 @@ function composeActiveSceneModel(opts: {
 
     let overlayRoot: THREE.Object3D | null = null;
     let overlayStats:
-      | { visibleMeshCount: number; hiddenSubstrateCount: number; detectedScale: number }
+      | {
+          visibleMeshCount: number;
+          hiddenSubstrateCount: number;
+          detectedScale: number;
+          boundComponentCount: number;
+          siblingClonedCount: number;
+        }
       | undefined;
 
-    if (componentModelHandle && appearance.show3DComponents) {
+    if (componentModelHandle) {
       componentModelHandle.group.parent?.remove(componentModelHandle.group);
       const prepared = prepareOverlayOnGerber(
         componentModelHandle.group,
@@ -301,17 +322,47 @@ function composeActiveSceneModel(opts: {
       );
       root.add(prepared.wrapper);
       overlayRoot = prepared.wrapper;
+
+      // 绑定每个 3D 元件网格到精确位号，并为同板同封装缺失器件（如 R6/R7）克隆真实 LCEDA 模型
+      const boundMap = bindOverlayMeshesToComponents(
+        prepared.wrapper,
+        components,
+        alignment.offsetX,
+        alignment.offsetY,
+        alignment.scale,
+        alignment.flipY
+      );
+      for (const des of boundMap.keys()) lcedaBound.add(des);
+
+      const { group: siblingGroup, clonedDesignators } = cloneSiblingModelsForMissingComponents(
+        prepared.wrapper,
+        boundMap,
+        components,
+        alignment.offsetX,
+        alignment.offsetY,
+        alignment.scale,
+        alignment.flipY
+      );
+      for (const des of clonedDesignators) siblingCloned.add(des);
+      if (clonedDesignators.size > 0) {
+        root.add(siblingGroup);
+      }
+
       overlayStats = {
         visibleMeshCount: prepared.visibleMeshCount,
         hiddenSubstrateCount: prepared.hiddenSubstrateCount,
         detectedScale: prepared.detectedScale,
+        boundComponentCount: boundMap.size,
+        siblingClonedCount: clonedDesignators.size,
       };
     }
 
-    if (onlineModelHandle && appearance.show3DComponents && appearance.missingModelStrategy === 'online') {
+    if (onlineModelHandle && appearance.missingModelStrategy === 'online') {
       onlineModelHandle.group.parent?.remove(onlineModelHandle.group);
       root.add(onlineModelHandle.group);
     }
+
+    applyComponentVisibility(root, solderedMap, effectiveVisMode, appearance.hideSourceBoard);
 
     return {
       handle: {
@@ -327,6 +378,8 @@ function composeActiveSceneModel(opts: {
         },
       },
       overlayRoot,
+      lcedaBound,
+      siblingCloned,
       overlayStats,
     };
   }
@@ -341,12 +394,40 @@ function composeActiveSceneModel(opts: {
       tagBoardSubstrateMeshes(componentModelHandle.group);
       const theme = resolvePcbTheme(appearance);
       applySubstrateStyle(componentModelHandle.group, false, theme.substrateHex);
+    } else {
+      tagBoardSubstrateMeshes(componentModelHandle.group);
     }
 
-    if (onlineModelHandle && appearance.show3DComponents && appearance.missingModelStrategy === 'online') {
+    const boundMap = bindOverlayMeshesToComponents(
+      componentModelHandle.group,
+      components,
+      alignment.offsetX,
+      alignment.offsetY,
+      alignment.scale,
+      alignment.flipY
+    );
+    for (const des of boundMap.keys()) lcedaBound.add(des);
+
+    const { group: siblingGroup, clonedDesignators } = cloneSiblingModelsForMissingComponents(
+      componentModelHandle.group,
+      boundMap,
+      components,
+      alignment.offsetX,
+      alignment.offsetY,
+      alignment.scale,
+      alignment.flipY
+    );
+    for (const des of clonedDesignators) siblingCloned.add(des);
+    if (clonedDesignators.size > 0) {
+      root.add(siblingGroup);
+    }
+
+    if (onlineModelHandle && appearance.missingModelStrategy === 'online') {
       onlineModelHandle.group.parent?.remove(onlineModelHandle.group);
       root.add(onlineModelHandle.group);
     }
+
+    applyComponentVisibility(root, solderedMap, effectiveVisMode, false);
 
     return {
       handle: {
@@ -359,28 +440,41 @@ function composeActiveSceneModel(opts: {
         },
       },
       overlayRoot: componentModelHandle.group,
+      lcedaBound,
+      siblingCloned,
     };
   }
 
   if (modelType === 'demo' && components.length > 0) {
-    return { handle: buildDemoPcbModel(components, appearance), overlayRoot: null };
+    const demoHandle = buildDemoPcbModel(components, appearance);
+    applyComponentVisibility(demoHandle.group, solderedMap, effectiveVisMode, false);
+    return { handle: demoHandle, overlayRoot: null, lcedaBound, siblingCloned };
   }
 
   if (isAutoModel && components.length > 0) {
-    return { handle: buildFallbackBoardMesh(components, boardThickness, appearance), overlayRoot: null };
+    return {
+      handle: buildFallbackBoardMesh(components, boardThickness, appearance),
+      overlayRoot: null,
+      lcedaBound,
+      siblingCloned,
+    };
   }
 
-  return { handle: null, overlayRoot: null };
+  return { handle: null, overlayRoot: null, lcedaBound, siblingCloned };
 }
 
 function annotateComponentModelStatus(
   components: ComponentEntity[],
   lcedaCovered: Set<string>,
+  siblingCloned: Set<string>,
   onlineMatched: Set<string>
 ): ComponentEntity[] {
   return components.map((c) => {
     if (lcedaCovered.has(c.designator)) {
       return { ...c, has3DModel: true, modelSource: 'lceda-3d' as const };
+    }
+    if (siblingCloned.has(c.designator)) {
+      return { ...c, has3DModel: true, modelSource: 'lceda-cloned' as const };
     }
     if (onlineMatched.has(c.designator)) {
       return { ...c, has3DModel: true, modelSource: 'online-kicad' as const };
@@ -687,7 +781,8 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
         componentModelType: nextFileStatus.componentModelType,
         onlineModelHandle: nextOnlineModelHandle,
         appearance: state.pcbAppearance,
-        boardThickness: nextAlignment.boardThickness,
+        alignment: nextAlignment,
+        solderedMap: persistedSoldered,
         components: finalEntities,
         modelType: nextFileStatus.modelType,
         isAutoModel: nextIsAutoModel,
@@ -695,19 +790,12 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
 
       nextFileStatus.overlayStats = composed.overlayStats;
 
-      if (composed.overlayRoot && finalEntities.length > 0) {
-        const covered = detectCoveredDesignators(
-          composed.overlayRoot,
-          finalEntities,
-          nextAlignment.offsetX,
-          nextAlignment.offsetY,
-          nextAlignment.scale,
-          nextAlignment.flipY
-        );
-        finalEntities = annotateComponentModelStatus(finalEntities, covered, new Set());
-      } else {
-        finalEntities = annotateComponentModelStatus(finalEntities, new Set(), new Set());
-      }
+      finalEntities = annotateComponentModelStatus(
+        finalEntities,
+        composed.lcedaBound,
+        composed.siblingCloned,
+        new Set()
+      );
 
       const bomGroups = buildBomGroups(finalEntities);
 
@@ -748,14 +836,20 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
       const matchedPadsComps = finalEntities.filter((c) => (c.pads?.length ?? 0) > 0).length;
       const padNote =
         nextGerberBoard && matchedPadsComps > 0 ? ` · ${matchedPadsComps} 颗真实焊盘` : '';
-      const overlayNote = composed.overlayStats
-        ? ` · 3D 网格 ${composed.overlayStats.visibleMeshCount} 个${
-            Math.abs(composed.overlayStats.detectedScale - 1) > 0.01
-              ? ` (已自动缩放 ${composed.overlayStats.detectedScale}×)`
-              : ''
-          }`
-        : '';
-      get().showToast(`已成功导入：${summaryParts.join(' + ')}${padNote}${overlayNote}`, 'success');
+      const cloneNote =
+        composed.siblingCloned.size > 0
+          ? ` · 同封装自动补齐 ${composed.siblingCloned.size} 颗 (${Array.from(
+              composed.siblingCloned
+            ).join(',')})`
+          : '';
+      const modeHint =
+        composed.overlayStats && state.pcbAppearance.componentVisibilityMode === 'soldered-only'
+          ? '（未焊器件自动隐藏 3D 模型，标记已焊后显示）'
+          : '';
+      get().showToast(
+        `已成功导入：${summaryParts.join(' + ')}${padNote}${cloneNote}${modeHint}`,
+        'success'
+      );
 
       // 如果用户开启了“联网匹配缺失 3D 封装”，异步补齐缺失的标准封装
       if (state.pcbAppearance.missingModelStrategy === 'online' && finalEntities.length > 0) {
@@ -781,6 +875,10 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
     const demoModel = buildDemoPcbModel(entities, state.pcbAppearance);
     const projectHash = computeProjectHash(entities, DEMO_PROJECT_NAME);
     const persistedSoldered = loadPersistedSoldered(projectHash);
+    const effectiveMode = state.pcbAppearance.show3DComponents
+      ? state.pcbAppearance.componentVisibilityMode
+      : 'none';
+    applyComponentVisibility(demoModel.group, persistedSoldered, effectiveMode, false);
 
     set({
       projectName: DEMO_PROJECT_NAME,
@@ -841,7 +939,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
       });
     }
 
-    get().showToast('已加载音频 ADC 演示板：支持切换 PCB 颜色、旋转翻转、同货号高亮与焊接打卡', 'success');
+    get().showToast('已加载音频 ADC 演示板：支持切换 PCB 颜色、已焊显示 3D 模型、同货号高亮与焊接打卡', 'success');
   },
 
   resetProject: () => {
@@ -865,6 +963,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
         gerberSummary: undefined,
         componentModelFileName: null,
         componentModelType: null,
+        overlayStats: undefined,
         onlineModelCount: 0,
         bomFileName: null,
         bomCount: 0,
@@ -895,6 +994,24 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
     const nextAppearance: PcbAppearance = { ...state.pcbAppearance, ...patch };
     savePersistedAppearance(nextAppearance);
 
+    // 若仅切换“仅已焊显示 / 全部显示 / 全部隐藏”或原基板隐藏，不重建纹理，由 Viewport3D <0.1ms 直接刷新可见性
+    const needsGeometryRebuild =
+      patch.preset !== undefined ||
+      patch.customHex !== undefined ||
+      patch.finish !== undefined ||
+      patch.showCopper !== undefined ||
+      patch.showPads !== undefined ||
+      patch.showSilkscreen !== undefined ||
+      patch.showDrills !== undefined ||
+      patch.overlayRotateZ !== undefined ||
+      patch.overlayFlipZ !== undefined ||
+      patch.missingModelStrategy !== undefined;
+
+    if (!needsGeometryRebuild) {
+      set({ pcbAppearance: nextAppearance });
+      return;
+    }
+
     state.modelHandle?.dispose();
     const composed = composeActiveSceneModel({
       gerberBoard: state.gerberBoard,
@@ -902,31 +1019,27 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
       componentModelType: state.fileStatus.componentModelType,
       onlineModelHandle: state.onlineModelHandle,
       appearance: nextAppearance,
-      boardThickness: state.alignment.boardThickness,
+      alignment: state.alignment,
+      solderedMap: state.solderedMap,
       components: state.components,
       modelType: state.fileStatus.modelType,
       isAutoModel: state.isAutoModel,
     });
 
-    let nextComponents = state.components;
-    if (
-      composed.overlayRoot &&
-      state.components.length > 0 &&
-      (patch.overlayRotateZ !== undefined ||
-        patch.overlayFlipZ !== undefined ||
-        patch.hideSourceBoard !== undefined)
-    ) {
-      const covered = detectCoveredDesignators(
-        composed.overlayRoot,
-        state.components,
-        state.alignment.offsetX,
-        state.alignment.offsetY,
-        state.alignment.scale,
-        state.alignment.flipY
-      );
-      const onlineSet = state.onlineModelHandle?.matchedDesignators ?? new Set<string>();
-      nextComponents = annotateComponentModelStatus(state.components, covered, onlineSet);
-    }
+    const onlineSet =
+      nextAppearance.missingModelStrategy === 'online'
+        ? state.onlineModelHandle?.matchedDesignators ?? new Set<string>()
+        : new Set<string>();
+
+    const nextComponents =
+      composed.lcedaBound.size > 0 || composed.siblingCloned.size > 0
+        ? annotateComponentModelStatus(
+            state.components,
+            composed.lcedaBound,
+            composed.siblingCloned,
+            onlineSet
+          )
+        : state.components;
 
     set({
       pcbAppearance: nextAppearance,
@@ -936,10 +1049,11 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
       fileStatus: {
         ...state.fileStatus,
         overlayStats: composed.overlayStats,
+        onlineModelCount: onlineSet.size,
       },
     });
 
-    // 若刚切换到“联网补齐缺失 3D 封装”，触发异步加载；切回“留空”时清除在线状态计数
+    // 若刚切换到“联网补齐缺失 3D 封装”，触发异步加载
     if (
       prevStrategy !== 'online' &&
       nextAppearance.missingModelStrategy === 'online' &&
@@ -947,14 +1061,6 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
       state.fileStatus.modelType !== 'demo'
     ) {
       void get().syncOnlineMissingModels();
-    } else if (nextAppearance.missingModelStrategy === 'empty' && state.onlineModelHandle) {
-      const lcedaSet = new Set(
-        state.components.filter((c) => c.modelSource === 'lceda-3d').map((c) => c.designator)
-      );
-      set({
-        components: annotateComponentModelStatus(state.components, lcedaSet, new Set()),
-        fileStatus: { ...state.fileStatus, onlineModelCount: 0 },
-      });
     }
   },
 
@@ -966,7 +1072,9 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
 
     try {
       const covered = new Set(
-        state.components.filter((c) => c.modelSource === 'lceda-3d').map((c) => c.designator)
+        state.components
+          .filter((c) => c.modelSource === 'lceda-3d' || c.modelSource === 'lceda-cloned')
+          .map((c) => c.designator)
       );
       const result = await buildOnlineMissingModelsGroup(
         state.components,
@@ -990,7 +1098,8 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
         componentModelType: latest.fileStatus.componentModelType,
         onlineModelHandle: result,
         appearance: latest.pcbAppearance,
-        boardThickness: latest.alignment.boardThickness,
+        alignment: latest.alignment,
+        solderedMap: latest.solderedMap,
         components: latest.components,
         modelType: latest.fileStatus.modelType,
         isAutoModel: latest.isAutoModel,
@@ -998,7 +1107,8 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
 
       const updatedComponents = annotateComponentModelStatus(
         latest.components,
-        covered,
+        composed.lcedaBound,
+        composed.siblingCloned,
         result.matchedDesignators
       );
       const missingCount = updatedComponents.filter((c) => !c.has3DModel).length;
@@ -1012,6 +1122,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
         bomGroups: buildBomGroups(updatedComponents),
         fileStatus: {
           ...latest.fileStatus,
+          overlayStats: composed.overlayStats,
           onlineModelCount: result.matchedDesignators.size,
         },
       });
