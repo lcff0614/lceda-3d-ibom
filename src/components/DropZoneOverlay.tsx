@@ -97,7 +97,7 @@ export const DropZoneOverlay: React.FC = () => {
                 {hasProject ? '松开鼠标以追加或更新工程文件' : 'PCB 3D 焊接辅助查询系统'}
               </h2>
               <p style={{ margin: '3px 0 0', fontSize: 12.5, color: 'var(--text-secondary)' }}>
-                将嘉立创 EDA 导出的 Gerber.zip（或 OBJ.zip）、BOM 与坐标文件直接拖入窗口，自动还原真实焊盘与丝印
+                拖入嘉立创 Gerber.zip（+ 可选 .step / OBJ.zip 3D 元件）、BOM 与坐标文件，高清还原真实焊盘、丝印与 3D 元件
               </p>
             </div>
           </div>
@@ -113,7 +113,7 @@ export const DropZoneOverlay: React.FC = () => {
             {isLoading ? '正在解析文件与构建 3D 场景...' : '拖拽文件到此处，或点击选择多个文件'}
           </div>
           <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
-            支持一次多选拖入，也支持把 3 个文件打包在同一个 <span className="mono">.zip</span> 内直接拖入
+            推荐同时拖入 <span className="mono">Gerber.zip + .step + BOM + 坐标</span>，或全部打包在同一个 <span className="mono">.zip</span>
           </div>
         </div>
 
@@ -125,14 +125,21 @@ export const DropZoneOverlay: React.FC = () => {
               ) : (
                 <Box size={14} color="#38bdf8" />
               )}
-              1. PCB 图层/模型 (推荐 Gerber.zip / OBJ.zip)
+              1. PCB 图层 / 3D 模型 (Gerber.zip + .step)
             </div>
             <div className="file-slot-desc">
               {fileStatus.modelFileName
-                ? fileStatus.gerberSummary
-                  ? `${fileStatus.modelFileName} (${fileStatus.gerberSummary.widthMm}×${fileStatus.gerberSummary.heightMm}mm)`
-                  : fileStatus.modelFileName
-                : '解析真实板框、铜皮走线、异形焊盘、精准丝印与钻孔，支持自由切换 PCB 阻焊颜色'}
+                ? [
+                    fileStatus.gerberSummary
+                      ? `Gerber ${fileStatus.gerberSummary.widthMm}×${fileStatus.gerberSummary.heightMm}mm`
+                      : fileStatus.modelFileName,
+                    fileStatus.componentModelFileName && fileStatus.gerberSummary
+                      ? `+ ${fileStatus.componentModelFileName}`
+                      : null,
+                  ]
+                    .filter(Boolean)
+                    .join(' ')
+                : 'Gerber 还原真实板框/焊盘/丝印与换色；附加 .step / OBJ.zip 叠加嘉立创 3D 元件'}
             </div>
           </div>
 

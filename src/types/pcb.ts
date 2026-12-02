@@ -2,6 +2,40 @@ export type BoardLayer = 'TOP' | 'BOTTOM';
 
 export type ModelAxisMode = 'XY' | 'XZ';
 
+export type PadGeometry2D =
+  | { kind: 'circle'; x: number; y: number; diameter: number; holeDiameter?: number }
+  | {
+      kind: 'rect';
+      x: number;
+      y: number;
+      width: number;
+      height: number;
+      rotation: number;
+      holeDiameter?: number;
+    }
+  | {
+      kind: 'obround';
+      x: number;
+      y: number;
+      width: number;
+      height: number;
+      rotation: number;
+      holeDiameter?: number;
+    }
+  | {
+      kind: 'polygon';
+      x: number;
+      y: number;
+      points: Array<{ x: number; y: number }>;
+      holeDiameter?: number;
+    };
+
+export interface ComponentPadShape {
+  layer: BoardLayer;
+  isThroughHole: boolean;
+  geometry: PadGeometry2D;
+}
+
 export interface ComponentEntity {
   designator: string;        // 唯一主键，如 "U3", "C12"
   // 来自 BOM
@@ -17,8 +51,10 @@ export interface ComponentEntity {
   rotation: number;          // 角度 0-360
   layer: BoardLayer;
   // 系统自动推导的渲染辅助属性
-  estimatedSize: { w: number; h: number }; // 由封装名正则估算的碰撞盒尺寸 (mm)
-  has3DModel?: boolean;      // 可选标记
+  estimatedSize: { w: number; h: number }; // 由封装名正则估算的尺寸 (mm)
+  pads?: ComponentPadShape[]; // 从 Gerber 提取的真实焊盘/通孔形状 (CAD mm 坐标)
+  has3DModel?: boolean;       // 是否已有 3D 元件模型
+  modelSource?: 'lceda-3d' | 'online-kicad' | 'none';
   unmatchedBom?: boolean;    // 仅出现在坐标文件而未匹配到 BOM
 }
 
@@ -74,6 +110,8 @@ export type PcbColorPresetId =
 
 export type SurfaceFinishId = 'enig' | 'hasl';
 
+export type MissingModelStrategy = 'empty' | 'online';
+
 export interface PcbAppearance {
   preset: PcbColorPresetId;
   customHex: string;
@@ -82,6 +120,10 @@ export interface PcbAppearance {
   showPads: boolean;
   showSilkscreen: boolean;
   showDrills: boolean;
+  show3DComponents: boolean;
+  hideSourceBoard: boolean;
+  missingModelStrategy: MissingModelStrategy;
+  overlayRotateZ: 0 | 90 | 180 | 270;
 }
 
 export interface GerberLayerSummary {
@@ -95,6 +137,9 @@ export interface LoadedFileStatus {
   modelFileName: string | null;
   modelType: 'obj-zip' | 'obj' | 'gerber-zip' | 'gerber' | 'step' | 'demo' | null;
   gerberSummary?: GerberLayerSummary;
+  componentModelFileName?: string | null;
+  componentModelType?: 'step' | 'obj-zip' | 'obj' | null;
+  onlineModelCount?: number;
   bomFileName: string | null;
   bomEncoding?: string;
   bomCount: number;

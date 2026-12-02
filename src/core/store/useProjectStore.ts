@@ -1,3 +1,4 @@
+import * as THREE from 'three';
 import { create } from 'zustand';
 import type {
   AlignmentTransform,
@@ -19,7 +20,8 @@ import {
   parseLooseGerberFiles,
   type GerberBoardData,
 } from '../gerber/gerberRenderer';
-import { DEFAULT_PCB_APPEARANCE } from '../gerber/pcbThemes';
+import { assignGerberPadsToComponents } from '../gerber/padExtractor';
+import { DEFAULT_PCB_APPEARANCE, resolvePcbTheme } from '../gerber/pcbThemes';
 import { parseBomCsv } from '../ingestion/bomParser';
 import { parseCplCsv } from '../ingestion/cplParser';
 import {
@@ -37,10 +39,21 @@ import {
   type LoadedModelHandle,
 } from '../three/modelLoader';
 import {
+  buildOnlineMissingModelsGroup,
+  type OnlineModelsBuildResult,
+} from '../three/onlineModelResolver';
+import {
   DEFAULT_ALIGNMENT,
   detectSuggestedAxisMode,
   solveTwoPointAlignment,
 } from '../three/spatialAligner';
+import {
+  applySubstrateStyle,
+  detectCoveredDesignators,
+  loadStepFile,
+  prepareOverlayOnGerber,
+  tagBoardSubstrateMeshes,
+} from '../three/stepLoader';
 
 const STORAGE_SOLDER_PREFIX = 'pcb3d_solder_v1_';
 const STORAGE_ALIGN_PREFIX = 'pcb3d_align_v1_';
@@ -67,6 +80,7 @@ interface ProjectStore {
   projectHash: string;
   hasProject: boolean;
   isLoading: boolean;
+  isLoadingOnlineModels: boolean;
 
   rawBom: BomRawRecord[];
   rawCpl: CplRawRecord[];
@@ -75,11 +89,13 @@ interface ProjectStore {
   diagnostics: MergeDiagnostics | null;
   fileStatus: LoadedFileStatus;
 
-  // 解析后的 Gerber 原始数据（用于实时切换 PCB 颜色/工艺/图层而不重复解析）
+  // 解析后的 Gerber 原始数据 + 独立的 LCEDA 3D 元件模型 (.step / OBJ) + 联网补充模型
   gerberBoard: GerberBoardData | null;
+  componentModelHandle: LoadedModelHandle | null;
+  onlineModelHandle: OnlineModelsBuildResult | null;
   pcbAppearance: PcbAppearance;
 
-  // 3D 模型句柄与版本（modelVersion 触发网格刷新，cameraFitVersion 仅在换模型时重置视角）
+  // 合成后挂载到 Three.js 场景的根模型句柄与版本号
   modelHandle: LoadedModelHandle | null;
   modelVersion: number;
   cameraFitVersion: number;
@@ -119,6 +135,7 @@ interface ProjectStore {
   loadDemoProject: () => void;
   resetProject: () => void;
   updatePcbAppearance: (patch: Partial<PcbAppearance>) => void;
+  syncOnlineMissingModels: () => Promise<void>;
 
   setCameraLayer: (layer: BoardLayer) => void;
   setLockedLayer: (layer: BoardLayer | null) => void;
@@ -217,14 +234,143 @@ function savePersistedAppearance(appearance: PcbAppearance) {
   }
 }
 
+/**
+ * 合成最终场景 3D 根对象（Gerber 高清彩板 + LCEDA 导出的 STEP/OBJ 元件层 + 联网补齐的标准 3D 封装）
+ * 注意：dispose() 仅销毁本次临时生成的 Gerber 基板网格，不会误释放持久缓存的 componentModelHandle！
+ */
+function composeActiveSceneModel(opts: {
+  gerberBoard: GerberBoardData | null;
+  componentModelHandle: LoadedModelHandle | null;
+  componentModelType: 'step' | 'obj-zip' | 'obj' | null | undefined;
+  onlineModelHandle: OnlineModelsBuildResult | null;
+  appearance: PcbAppearance;
+  boardThickness: number;
+  components: ComponentEntity[];
+  modelType: LoadedFileStatus['modelType'];
+  isAutoModel: boolean;
+}): { handle: LoadedModelHandle | null; overlayRoot: THREE.Object3D | null } {
+  const {
+    gerberBoard,
+    componentModelHandle,
+    componentModelType,
+    onlineModelHandle,
+    appearance,
+    boardThickness,
+    components,
+    modelType,
+    isAutoModel,
+  } = opts;
+
+  if (gerberBoard) {
+    const gerberHandle = buildGerber3DModel(gerberBoard, appearance, boardThickness);
+    const root = new THREE.Group();
+    root.name = 'gerber-composite-pcb';
+    root.add(gerberHandle.group);
+
+    let overlayRoot: THREE.Object3D | null = null;
+    if (componentModelHandle && appearance.show3DComponents) {
+      componentModelHandle.group.parent?.remove(componentModelHandle.group);
+      const overlay = prepareOverlayOnGerber(
+        componentModelHandle.group,
+        gerberBoard.width,
+        gerberBoard.height,
+        appearance.hideSourceBoard,
+        appearance.overlayRotateZ
+      );
+      root.add(overlay);
+      overlayRoot = overlay;
+    }
+
+    if (onlineModelHandle && appearance.show3DComponents && appearance.missingModelStrategy === 'online') {
+      onlineModelHandle.group.parent?.remove(onlineModelHandle.group);
+      root.add(onlineModelHandle.group);
+    }
+
+    return {
+      handle: {
+        group: root,
+        dispose: () => {
+          if (componentModelHandle) {
+            componentModelHandle.group.parent?.remove(componentModelHandle.group);
+          }
+          if (onlineModelHandle) {
+            onlineModelHandle.group.parent?.remove(onlineModelHandle.group);
+          }
+          gerberHandle.dispose();
+        },
+      },
+      overlayRoot,
+    };
+  }
+
+  if (componentModelHandle) {
+    componentModelHandle.group.parent?.remove(componentModelHandle.group);
+    const root = new THREE.Group();
+    root.name = 'lceda-3d-standalone';
+    root.add(componentModelHandle.group);
+
+    if (componentModelType === 'step') {
+      tagBoardSubstrateMeshes(componentModelHandle.group);
+      const theme = resolvePcbTheme(appearance);
+      applySubstrateStyle(componentModelHandle.group, false, theme.substrateHex);
+    }
+
+    if (onlineModelHandle && appearance.show3DComponents && appearance.missingModelStrategy === 'online') {
+      onlineModelHandle.group.parent?.remove(onlineModelHandle.group);
+      root.add(onlineModelHandle.group);
+    }
+
+    return {
+      handle: {
+        group: root,
+        dispose: () => {
+          componentModelHandle.group.parent?.remove(componentModelHandle.group);
+          if (onlineModelHandle) {
+            onlineModelHandle.group.parent?.remove(onlineModelHandle.group);
+          }
+        },
+      },
+      overlayRoot: componentModelHandle.group,
+    };
+  }
+
+  if (modelType === 'demo' && components.length > 0) {
+    return { handle: buildDemoPcbModel(components, appearance), overlayRoot: null };
+  }
+
+  if (isAutoModel && components.length > 0) {
+    return { handle: buildFallbackBoardMesh(components, boardThickness, appearance), overlayRoot: null };
+  }
+
+  return { handle: null, overlayRoot: null };
+}
+
+function annotateComponentModelStatus(
+  components: ComponentEntity[],
+  lcedaCovered: Set<string>,
+  onlineMatched: Set<string>
+): ComponentEntity[] {
+  return components.map((c) => {
+    if (lcedaCovered.has(c.designator)) {
+      return { ...c, has3DModel: true, modelSource: 'lceda-3d' as const };
+    }
+    if (onlineMatched.has(c.designator)) {
+      return { ...c, has3DModel: true, modelSource: 'online-kicad' as const };
+    }
+    return { ...c, has3DModel: false, modelSource: 'none' as const };
+  });
+}
+
 let toastCounter = 0;
 let cameraSeq = 0;
+let onlineFetchSeq = 0;
 
 export const useProjectStore = create<ProjectStore>((set, get) => ({
   projectName: '',
   projectHash: '',
   hasProject: false,
   isLoading: false,
+  isLoadingOnlineModels: false,
 
   rawBom: [],
   rawCpl: [],
@@ -234,6 +380,9 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
   fileStatus: {
     modelFileName: null,
     modelType: null,
+    componentModelFileName: null,
+    componentModelType: null,
+    onlineModelCount: 0,
     bomFileName: null,
     bomCount: 0,
     cplFileName: null,
@@ -241,6 +390,8 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
   },
 
   gerberBoard: null,
+  componentModelHandle: null,
+  onlineModelHandle: null,
   pcbAppearance: loadPersistedAppearance(),
 
   modelHandle: null,
@@ -295,26 +446,32 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
       let nextBom = state.rawBom;
       let nextCpl = state.rawCpl;
       let nextGerberBoard = state.gerberBoard;
-      let nextModelHandle = state.modelHandle;
+      let nextComponentModelHandle = state.componentModelHandle;
+      let nextOnlineModelHandle = state.onlineModelHandle;
       let nextModelVersion = state.modelVersion;
       let nextCameraFitVersion = state.cameraFitVersion;
       let nextIsAutoModel = state.isAutoModel;
       let nextProjectName = state.projectName;
       const nextFileStatus: LoadedFileStatus = { ...state.fileStatus };
       let suggestedAxisMode = state.alignment.axisMode;
-      let loadedNewModel = false;
-      let stepOnlyWarning = false;
+      let loadedNewVisual = false;
 
       // 如果之前在演示模式，上传真实文件时先清空演示残留数据
       if (state.fileStatus.modelType === 'demo') {
         nextBom = [];
         nextCpl = [];
         nextGerberBoard = null;
-        nextModelHandle?.dispose();
-        nextModelHandle = null;
+        nextComponentModelHandle?.dispose();
+        nextComponentModelHandle = null;
+        nextOnlineModelHandle?.dispose();
+        nextOnlineModelHandle = null;
+        state.modelHandle?.dispose();
         nextFileStatus.modelFileName = null;
         nextFileStatus.modelType = null;
         nextFileStatus.gerberSummary = undefined;
+        nextFileStatus.componentModelFileName = null;
+        nextFileStatus.componentModelType = null;
+        nextFileStatus.onlineModelCount = 0;
         nextFileStatus.bomFileName = null;
         nextFileStatus.bomCount = 0;
         nextFileStatus.cplFileName = null;
@@ -360,16 +517,12 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
         summaryParts.push(`坐标 (${nextCpl.length} 器件)`);
       }
 
+      // 1. 解析 Gerber 制板层（可与 STEP / OBJ 3D 元件模型共存叠加！）
       if (gerberZipFile) {
         const board = await parseGerberZip(gerberZipFile.file);
-        const handle = buildGerber3DModel(board, state.pcbAppearance, state.alignment.boardThickness);
-        nextModelHandle?.dispose();
         nextGerberBoard = board;
-        nextModelHandle = handle;
-        nextModelVersion++;
-        nextCameraFitVersion++;
         nextIsAutoModel = false;
-        loadedNewModel = true;
+        loadedNewVisual = true;
         suggestedAxisMode = 'XY';
         nextFileStatus.modelFileName = gerberZipFile.name;
         nextFileStatus.modelType = 'gerber-zip';
@@ -380,14 +533,9 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
         );
       } else if (looseGerberFiles.length > 0) {
         const board = await parseLooseGerberFiles(looseGerberFiles);
-        const handle = buildGerber3DModel(board, state.pcbAppearance, state.alignment.boardThickness);
-        nextModelHandle?.dispose();
         nextGerberBoard = board;
-        nextModelHandle = handle;
-        nextModelVersion++;
-        nextCameraFitVersion++;
         nextIsAutoModel = false;
-        loadedNewModel = true;
+        loadedNewVisual = true;
         suggestedAxisMode = 'XY';
         nextFileStatus.modelFileName = `${board.sourceName} (${looseGerberFiles.length} 个 Gerber 文件)`;
         nextFileStatus.modelType = 'gerber';
@@ -398,69 +546,72 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
         summaryParts.push(
           `Gerber (${board.summary.widthMm}×${board.summary.heightMm}mm, ${board.summary.layers.length} 层)`
         );
+      }
+
+      // 2. 解析 LCEDA 导出的 3D 元件装配体 (.step / OBJ.zip / .obj)
+      if (stepFile) {
+        const handle = await loadStepFile(stepFile.file);
+        nextComponentModelHandle?.dispose();
+        nextComponentModelHandle = handle;
+        nextIsAutoModel = false;
+        loadedNewVisual = true;
+        nextFileStatus.componentModelFileName = stepFile.name;
+        nextFileStatus.componentModelType = 'step';
+        if (!nextGerberBoard) {
+          suggestedAxisMode = detectSuggestedAxisMode(handle.group);
+          nextFileStatus.modelFileName = stepFile.name;
+          nextFileStatus.modelType = 'step';
+          nextFileStatus.gerberSummary = undefined;
+        }
+        if (!nextProjectName) {
+          nextProjectName = stepFile.name.replace(/\.(step|stp)$/i, '');
+        }
+        summaryParts.push(nextGerberBoard ? 'STEP 3D 元件叠加' : 'STEP 3D 模型');
       } else if (objZipFile) {
         const handle = await loadLcedaObjZip(objZipFile.file);
-        nextModelHandle?.dispose();
-        nextGerberBoard = null;
-        nextModelHandle = handle;
-        nextModelVersion++;
-        nextCameraFitVersion++;
+        nextComponentModelHandle?.dispose();
+        nextComponentModelHandle = handle;
         nextIsAutoModel = false;
-        loadedNewModel = true;
-        suggestedAxisMode = detectSuggestedAxisMode(handle.group);
-        nextFileStatus.modelFileName = objZipFile.name;
-        nextFileStatus.modelType = 'obj-zip';
-        nextFileStatus.gerberSummary = undefined;
-        nextProjectName = objZipFile.name.replace(/\.zip$/i, '');
-        summaryParts.push('3D 模型 (OBJ.zip)');
+        loadedNewVisual = true;
+        nextFileStatus.componentModelFileName = objZipFile.name;
+        nextFileStatus.componentModelType = 'obj-zip';
+        if (!nextGerberBoard) {
+          suggestedAxisMode = detectSuggestedAxisMode(handle.group);
+          nextFileStatus.modelFileName = objZipFile.name;
+          nextFileStatus.modelType = 'obj-zip';
+          nextFileStatus.gerberSummary = undefined;
+          nextProjectName = objZipFile.name.replace(/\.zip$/i, '');
+        }
+        summaryParts.push(nextGerberBoard ? 'OBJ 3D 元件叠加' : '3D 模型 (OBJ.zip)');
       } else if (looseObjFile) {
         const handle = await loadLooseObjFiles(looseObjFile.file, looseMtlFile?.file, looseTexFiles);
-        nextModelHandle?.dispose();
-        nextGerberBoard = null;
-        nextModelHandle = handle;
-        nextModelVersion++;
-        nextCameraFitVersion++;
+        nextComponentModelHandle?.dispose();
+        nextComponentModelHandle = handle;
         nextIsAutoModel = false;
-        loadedNewModel = true;
-        suggestedAxisMode = detectSuggestedAxisMode(handle.group);
-        nextFileStatus.modelFileName = looseObjFile.name;
-        nextFileStatus.modelType = 'obj';
-        nextFileStatus.gerberSummary = undefined;
+        loadedNewVisual = true;
+        nextFileStatus.componentModelFileName = looseObjFile.name;
+        nextFileStatus.componentModelType = 'obj';
+        if (!nextGerberBoard) {
+          suggestedAxisMode = detectSuggestedAxisMode(handle.group);
+          nextFileStatus.modelFileName = looseObjFile.name;
+          nextFileStatus.modelType = 'obj';
+          nextFileStatus.gerberSummary = undefined;
+        }
         if (!nextProjectName) {
           nextProjectName = looseObjFile.name.replace(/\.obj$/i, '');
         }
-        summaryParts.push('3D 模型 (OBJ)');
-      } else if (stepFile) {
-        nextFileStatus.modelFileName = stepFile.name;
-        nextFileStatus.modelType = 'step';
-        nextFileStatus.gerberSummary = undefined;
-        stepOnlyWarning = true;
+        summaryParts.push(nextGerberBoard ? 'OBJ 3D 元件叠加' : '3D 模型 (OBJ)');
       }
 
-      if (summaryParts.length === 0 && !stepFile) {
+      if (summaryParts.length === 0) {
         set({ isLoading: false });
-        get().showToast('未识别到有效的 Gerber / OBJ / BOM / 坐标文件，请检查文件内容', 'error');
+        get().showToast('未识别到有效的 Gerber / STEP / OBJ / BOM / 坐标文件，请检查文件内容', 'error');
         return;
       }
 
-      const { entities, diagnostics } = mergeBomAndCpl(nextBom, nextCpl);
-      const bomGroups = buildBomGroups(entities);
+      const { entities: mergedEntities, diagnostics } = mergeBomAndCpl(nextBom, nextCpl);
 
-      // 若用户尚未上传真实模型但已有坐标数据，自动生成带丝印和焊盘的虚拟 PCB
-      if ((!nextModelHandle || nextIsAutoModel) && entities.length > 0 && !loadedNewModel) {
-        nextModelHandle?.dispose();
-        nextModelHandle = buildFallbackBoardMesh(
-          entities,
-          state.alignment.boardThickness,
-          state.pcbAppearance
-        );
-        nextModelVersion++;
-        nextCameraFitVersion++;
-        nextIsAutoModel = true;
-        suggestedAxisMode = 'XY';
-      }
-
-      const projectHash = computeProjectHash(entities, nextProjectName);
+      const projectHash = computeProjectHash(mergedEntities, nextProjectName);
       const persistedSoldered = loadPersistedSoldered(projectHash);
       const persistedAlign = loadPersistedAlignment(projectHash);
 
@@ -471,17 +622,70 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
         nextAlignment = persistedAlign;
         nextAlignmentDirty = true;
       } else if (nextGerberBoard) {
-        nextAlignment = computeGerberAlignment(nextGerberBoard, entities, {
+        nextAlignment = computeGerberAlignment(nextGerberBoard, mergedEntities, {
           boardThickness: state.alignment.boardThickness,
           hitboxOpacity: state.alignment.hitboxOpacity,
         });
-        nextAlignmentDirty = true; // 已根据 Gerber 物理坐标精确对齐
+        nextAlignmentDirty = true;
       } else {
         nextAlignment = {
           ...DEFAULT_ALIGNMENT,
           axisMode: suggestedAxisMode,
         };
         nextAlignmentDirty = false;
+      }
+
+      // 如果有 Gerber 图层，提取所有真实焊盘与通孔形状关联到对应元器件
+      let finalEntities = nextGerberBoard
+        ? assignGerberPadsToComponents(nextGerberBoard, mergedEntities, nextAlignment)
+        : mergedEntities;
+
+      // 清理旧的联网补齐模型（将在下方按需异步重新匹配）
+      if (loadedNewVisual || cplFile) {
+        nextOnlineModelHandle?.dispose();
+        nextOnlineModelHandle = null;
+        nextFileStatus.onlineModelCount = 0;
+      }
+
+      if (!nextGerberBoard && !nextComponentModelHandle && finalEntities.length > 0) {
+        nextIsAutoModel = true;
+        suggestedAxisMode = 'XY';
+      }
+
+      state.modelHandle?.dispose();
+      const composed = composeActiveSceneModel({
+        gerberBoard: nextGerberBoard,
+        componentModelHandle: nextComponentModelHandle,
+        componentModelType: nextFileStatus.componentModelType,
+        onlineModelHandle: nextOnlineModelHandle,
+        appearance: state.pcbAppearance,
+        boardThickness: nextAlignment.boardThickness,
+        components: finalEntities,
+        modelType: nextFileStatus.modelType,
+        isAutoModel: nextIsAutoModel,
+      });
+
+      if (composed.overlayRoot && finalEntities.length > 0) {
+        const covered = detectCoveredDesignators(
+          composed.overlayRoot,
+          finalEntities,
+          nextAlignment.offsetX,
+          nextAlignment.offsetY,
+          nextAlignment.scale,
+          nextAlignment.flipY
+        );
+        finalEntities = annotateComponentModelStatus(finalEntities, covered, new Set());
+      } else {
+        finalEntities = annotateComponentModelStatus(finalEntities, new Set(), new Set());
+      }
+
+      const bomGroups = buildBomGroups(finalEntities);
+
+      if (loadedNewVisual || nextIsAutoModel) {
+        nextModelVersion++;
+        nextCameraFitVersion++;
+      } else if (composed.handle) {
+        nextModelVersion++;
       }
 
       set({
@@ -491,12 +695,14 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
         isLoading: false,
         rawBom: nextBom,
         rawCpl: nextCpl,
-        components: entities,
+        components: finalEntities,
         bomGroups,
         diagnostics,
         fileStatus: nextFileStatus,
         gerberBoard: nextGerberBoard,
-        modelHandle: nextModelHandle,
+        componentModelHandle: nextComponentModelHandle,
+        onlineModelHandle: nextOnlineModelHandle,
+        modelHandle: composed.handle,
         modelVersion: nextModelVersion,
         cameraFitVersion: nextCameraFitVersion,
         isAutoModel: nextIsAutoModel,
@@ -509,13 +715,14 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
         calibration: { step: 'idle', point1: null, point2: null },
       });
 
-      if (stepOnlyWarning) {
-        get().showToast(
-          '暂不支持直接渲染 .step 模型，当前为虚拟基板预览；请导入嘉立创 Gerber.zip 或 OBJ.zip 以显示真实焊盘与丝印',
-          'warning'
-        );
-      } else {
-        get().showToast(`已成功导入：${summaryParts.join(' + ')}`, 'success');
+      const matchedPadsComps = finalEntities.filter((c) => (c.pads?.length ?? 0) > 0).length;
+      const padNote =
+        nextGerberBoard && matchedPadsComps > 0 ? ` · 已提取 ${matchedPadsComps} 颗真实焊盘形状` : '';
+      get().showToast(`已成功导入：${summaryParts.join(' + ')}${padNote}`, 'success');
+
+      // 如果用户开启了“联网匹配缺失 3D 封装”，异步补齐缺失的标准封装
+      if (state.pcbAppearance.missingModelStrategy === 'online' && finalEntities.length > 0) {
+        void get().syncOnlineMissingModels();
       }
     } catch (err) {
       set({ isLoading: false });
@@ -527,6 +734,8 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
   loadDemoProject: () => {
     const state = get();
     state.modelHandle?.dispose();
+    state.componentModelHandle?.dispose();
+    state.onlineModelHandle?.dispose();
 
     const bomRecords = parseBomCsv(DEMO_BOM_CSV);
     const cplRecords = parseCplCsv(DEMO_CPL_TSV);
@@ -541,6 +750,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
       projectHash,
       hasProject: true,
       isLoading: false,
+      isLoadingOnlineModels: false,
       rawBom: bomRecords,
       rawCpl: cplRecords,
       components: entities,
@@ -549,6 +759,9 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
       fileStatus: {
         modelFileName: 'AudioADC_TLV320 (内置示例)',
         modelType: 'demo',
+        componentModelFileName: null,
+        componentModelType: null,
+        onlineModelCount: 0,
         bomFileName: 'BOM_AudioADC_Rev2.1.csv',
         bomEncoding: 'UTF-8',
         bomCount: bomRecords.length,
@@ -557,6 +770,8 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
         cplCount: cplRecords.length,
       },
       gerberBoard: null,
+      componentModelHandle: null,
+      onlineModelHandle: null,
       modelHandle: demoModel,
       modelVersion: state.modelVersion + 1,
       cameraFitVersion: state.cameraFitVersion + 1,
@@ -570,7 +785,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
         boardThickness: 1.6,
         axisMode: 'XY',
       },
-      alignmentDirty: true, // Demo 模型坐标已严格对齐原点
+      alignmentDirty: true,
       solderedMap: persistedSoldered,
       selectedDesignator: 'U1',
       hoveredDesignator: null,
@@ -593,11 +808,15 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
   },
 
   resetProject: () => {
-    get().modelHandle?.dispose();
+    const state = get();
+    state.modelHandle?.dispose();
+    state.componentModelHandle?.dispose();
+    state.onlineModelHandle?.dispose();
     set({
       projectName: '',
       projectHash: '',
       hasProject: false,
+      isLoadingOnlineModels: false,
       rawBom: [],
       rawCpl: [],
       components: [],
@@ -607,15 +826,20 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
         modelFileName: null,
         modelType: null,
         gerberSummary: undefined,
+        componentModelFileName: null,
+        componentModelType: null,
+        onlineModelCount: 0,
         bomFileName: null,
         bomCount: 0,
         cplFileName: null,
         cplCount: 0,
       },
       gerberBoard: null,
+      componentModelHandle: null,
+      onlineModelHandle: null,
       modelHandle: null,
-      modelVersion: get().modelVersion + 1,
-      cameraFitVersion: get().cameraFitVersion + 1,
+      modelVersion: state.modelVersion + 1,
+      cameraFitVersion: state.cameraFitVersion + 1,
       isAutoModel: false,
       alignment: { ...DEFAULT_ALIGNMENT },
       alignmentDirty: false,
@@ -630,42 +854,138 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
 
   updatePcbAppearance: (patch) => {
     const state = get();
+    const prevStrategy = state.pcbAppearance.missingModelStrategy;
     const nextAppearance: PcbAppearance = { ...state.pcbAppearance, ...patch };
     savePersistedAppearance(nextAppearance);
 
-    let nextHandle = state.modelHandle;
-    let nextModelVersion = state.modelVersion;
+    state.modelHandle?.dispose();
+    const composed = composeActiveSceneModel({
+      gerberBoard: state.gerberBoard,
+      componentModelHandle: state.componentModelHandle,
+      componentModelType: state.fileStatus.componentModelType,
+      onlineModelHandle: state.onlineModelHandle,
+      appearance: nextAppearance,
+      boardThickness: state.alignment.boardThickness,
+      components: state.components,
+      modelType: state.fileStatus.modelType,
+      isAutoModel: state.isAutoModel,
+    });
 
-    if (state.gerberBoard) {
-      const rebuilt = buildGerber3DModel(
-        state.gerberBoard,
-        nextAppearance,
-        state.alignment.boardThickness
-      );
-      state.modelHandle?.dispose();
-      nextHandle = rebuilt;
-      nextModelVersion++;
-    } else if (state.fileStatus.modelType === 'demo' && state.components.length > 0) {
-      const rebuilt = buildDemoPcbModel(state.components, nextAppearance);
-      state.modelHandle?.dispose();
-      nextHandle = rebuilt;
-      nextModelVersion++;
-    } else if (state.isAutoModel && state.components.length > 0) {
-      const rebuilt = buildFallbackBoardMesh(
+    let nextComponents = state.components;
+    if (composed.overlayRoot && state.components.length > 0 && patch.overlayRotateZ !== undefined) {
+      const covered = detectCoveredDesignators(
+        composed.overlayRoot,
         state.components,
-        state.alignment.boardThickness,
-        nextAppearance
+        state.alignment.offsetX,
+        state.alignment.offsetY,
+        state.alignment.scale,
+        state.alignment.flipY
       );
-      state.modelHandle?.dispose();
-      nextHandle = rebuilt;
-      nextModelVersion++;
+      const onlineSet = state.onlineModelHandle?.matchedDesignators ?? new Set<string>();
+      nextComponents = annotateComponentModelStatus(state.components, covered, onlineSet);
     }
 
     set({
       pcbAppearance: nextAppearance,
-      modelHandle: nextHandle,
-      modelVersion: nextModelVersion,
+      modelHandle: composed.handle,
+      modelVersion: state.modelVersion + 1,
+      components: nextComponents,
     });
+
+    // 若刚切换到“联网补齐缺失 3D 封装”，触发异步加载；切回“留空”时清除在线状态计数
+    if (
+      prevStrategy !== 'online' &&
+      nextAppearance.missingModelStrategy === 'online' &&
+      state.components.length > 0 &&
+      state.fileStatus.modelType !== 'demo'
+    ) {
+      void get().syncOnlineMissingModels();
+    } else if (nextAppearance.missingModelStrategy === 'empty' && state.onlineModelHandle) {
+      const lcedaSet = new Set(
+        state.components.filter((c) => c.modelSource === 'lceda-3d').map((c) => c.designator)
+      );
+      set({
+        components: annotateComponentModelStatus(state.components, lcedaSet, new Set()),
+        fileStatus: { ...state.fileStatus, onlineModelCount: 0 },
+      });
+    }
+  },
+
+  syncOnlineMissingModels: async () => {
+    const state = get();
+    if (state.components.length === 0 || state.fileStatus.modelType === 'demo') return;
+    const seq = ++onlineFetchSeq;
+    set({ isLoadingOnlineModels: true });
+
+    try {
+      const covered = new Set(
+        state.components.filter((c) => c.modelSource === 'lceda-3d').map((c) => c.designator)
+      );
+      const result = await buildOnlineMissingModelsGroup(
+        state.components,
+        covered,
+        state.alignment
+      );
+
+      // 忽略过期并发请求
+      if (seq !== onlineFetchSeq) {
+        result.dispose();
+        return;
+      }
+
+      const latest = get();
+      latest.onlineModelHandle?.dispose();
+      latest.modelHandle?.dispose();
+
+      const composed = composeActiveSceneModel({
+        gerberBoard: latest.gerberBoard,
+        componentModelHandle: latest.componentModelHandle,
+        componentModelType: latest.fileStatus.componentModelType,
+        onlineModelHandle: result,
+        appearance: latest.pcbAppearance,
+        boardThickness: latest.alignment.boardThickness,
+        components: latest.components,
+        modelType: latest.fileStatus.modelType,
+        isAutoModel: latest.isAutoModel,
+      });
+
+      const updatedComponents = annotateComponentModelStatus(
+        latest.components,
+        covered,
+        result.matchedDesignators
+      );
+      const missingCount = updatedComponents.filter((c) => !c.has3DModel).length;
+
+      set({
+        isLoadingOnlineModels: false,
+        onlineModelHandle: result,
+        modelHandle: composed.handle,
+        modelVersion: latest.modelVersion + 1,
+        components: updatedComponents,
+        bomGroups: buildBomGroups(updatedComponents),
+        fileStatus: {
+          ...latest.fileStatus,
+          onlineModelCount: result.matchedDesignators.size,
+        },
+      });
+
+      if (result.matchedDesignators.size > 0) {
+        get().showToast(
+          `已联网补齐 ${result.matchedDesignators.size} 颗标准 3D 封装（其余 ${missingCount} 颗保持留空，按真实焊盘高亮）`,
+          'success'
+        );
+      } else {
+        get().showToast(
+          '当前缺失器件暂无匹配的开源标准 3D 封装，已保持留空并按真实焊盘/通孔形状高亮',
+          'info'
+        );
+      }
+    } catch {
+      if (seq === onlineFetchSeq) {
+        set({ isLoadingOnlineModels: false });
+        get().showToast('联网获取标准 3D 封装失败，已自动保持留空并保留焊盘高亮', 'warning');
+      }
+    }
   },
 
   setCameraLayer: (layer) => {
@@ -796,11 +1116,24 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
   },
 
   updateAlignment: (patch, persist = true) => {
-    const next = { ...get().alignment, ...patch };
+    const state = get();
+    const next = { ...state.alignment, ...patch };
     if (persist) {
-      savePersistedAlignment(get().projectHash, next);
+      savePersistedAlignment(state.projectHash, next);
     }
-    set({ alignment: next, alignmentDirty: true });
+
+    const spatialChanged =
+      patch.offsetX !== undefined ||
+      patch.offsetY !== undefined ||
+      patch.scale !== undefined ||
+      patch.flipY !== undefined;
+
+    if (state.gerberBoard && state.components.length > 0 && spatialChanged) {
+      const nextComps = assignGerberPadsToComponents(state.gerberBoard, state.components, next);
+      set({ alignment: next, alignmentDirty: true, components: nextComps });
+    } else {
+      set({ alignment: next, alignmentDirty: true });
+    }
   },
 
   setShowCalibrationBar: (show) => {

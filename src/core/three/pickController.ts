@@ -31,26 +31,41 @@ export class PickController {
   ): PickResult {
     this.updateRay(clientX, clientY, domElement, camera);
 
-    const activeMesh = hitboxManager.getActiveMesh(activeLayer);
+    const pickGroup = hitboxManager.getActivePickGroup(activeLayer);
     const boardPoint = this.intersectBoardPlane(activeLayer, alignment.boardThickness);
 
-    if (activeMesh) {
-      const hits = this.raycaster.intersectObject(activeMesh, false);
-      if (hits.length > 0 && hits[0].instanceId !== undefined) {
-        const comp = hitboxManager.getComponentByInstance(activeLayer, hits[0].instanceId);
+    if (pickGroup.children.length > 0) {
+      const hits = this.raycaster.intersectObjects(pickGroup.children, false);
+      if (hits.length > 0) {
+        const comp = hits[0].object.userData?.component as ComponentEntity | undefined;
         if (comp) {
           return { component: comp, method: 'hitbox', boardPoint };
         }
       }
     }
 
-    // 未命中碰撞盒 -> 最近邻焊盘吸附
+    // 未直接命中焊盘形状 -> 吸附 1.8mm 内最近的焊盘中心或器件中心
     if (boardPoint) {
       const candidates = hitboxManager.getLayerComponents(activeLayer);
       let nearest: ComponentEntity | null = null;
       let bestDist = snapRadiusMm;
 
       for (const comp of candidates) {
+        const layerPads = comp.pads?.filter((p) => p.layer === activeLayer) ?? [];
+        if (layerPads.length > 0) {
+          for (const pad of layerPads) {
+            const pPos = componentToBoardPosition(
+              { x: pad.geometry.x, y: pad.geometry.y, layer: activeLayer },
+              alignment,
+              0
+            );
+            const d = Math.hypot(pPos.x - boardPoint.x, pPos.y - boardPoint.y);
+            if (d < bestDist) {
+              bestDist = d;
+              nearest = comp;
+            }
+          }
+        }
         const pos = componentToBoardPosition(comp, alignment, 0);
         const dist = Math.hypot(pos.x - boardPoint.x, pos.y - boardPoint.y);
         if (dist < bestDist) {

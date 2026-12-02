@@ -116,6 +116,10 @@ export const DEFAULT_PCB_APPEARANCE: PcbAppearance = {
   showPads: true,
   showSilkscreen: true,
   showDrills: true,
+  show3DComponents: true,
+  hideSourceBoard: true,
+  missingModelStrategy: 'empty',
+  overlayRotateZ: 0,
 };
 
 function parseHexRgb(hex: string): [number, number, number] {
