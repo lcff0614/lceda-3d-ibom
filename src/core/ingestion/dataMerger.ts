@@ -72,23 +72,42 @@ export function estimateFootprintSize(footprint: string): { w: number; h: number
     }
   }
 
-  // 2. 解析排针排母类 HDR-TH_4P-P2.54 / PinHeader_1x04_P2.54mm / HDR-2x5
+  // 2. 解析排针排母类 HDR-TH_4P-P2.54 / PinHeader_1x04_P2.54mm / HDR-2x5 / R2-C5-P2.54
   const headerGrid = fp.match(/(\d+)\s*[xX]\s*0?(\d+).*?(?:P|PITCH)?[-_]?(\d+(?:\.\d+)?)/i);
-  if (/HDR|HEADER|PIN|CONN|XH|PH|GH|SH|JST/i.test(fp) && headerGrid) {
-    const rows = Number.parseInt(headerGrid[1], 10);
-    const cols = Number.parseInt(headerGrid[2], 10);
-    const pitch = Number.parseFloat(headerGrid[3]);
-    if (rows >= 1 && rows <= 4 && cols >= 1 && cols <= 40 && pitch >= 0.5 && pitch <= 5.5) {
-      return {
-        w: Math.min(cols * pitch + 0.6, 55),
-        h: Math.min(rows * pitch + 0.6, 20),
-      };
+  const lcedaRcGrid = fp.match(/R(\d+)[-_ ]?C0?(\d+)/i);
+  if (/HDR|HEADER|PIN|CONN|XH|PH|GH|SH|JST|IDC/i.test(fp)) {
+    if (headerGrid) {
+      const rows = Number.parseInt(headerGrid[1], 10);
+      const cols = Number.parseInt(headerGrid[2], 10);
+      const pitch = Number.parseFloat(headerGrid[3]);
+      if (rows >= 1 && rows <= 4 && cols >= 1 && cols <= 40 && pitch >= 0.5 && pitch <= 5.5) {
+        return {
+          w: Math.min(cols * pitch + 0.6, 55),
+          h: Math.min(rows * pitch + 0.6, 20),
+        };
+      }
+    }
+    if (lcedaRcGrid) {
+      const rows = Number.parseInt(lcedaRcGrid[1], 10);
+      const cols = Number.parseInt(lcedaRcGrid[2], 10);
+      const pitchMatch = fp.match(/P(\d+(?:\.\d+)?)/i);
+      const pitch = pitchMatch ? Number.parseFloat(pitchMatch[1]) : 2.54;
+      if (rows >= 1 && rows <= 4 && cols >= 1 && cols <= 40 && pitch >= 0.5 && pitch <= 5.5) {
+        return {
+          w: Math.min(cols * pitch + 0.8, 55),
+          h: Math.min(rows * pitch + 0.8, 20),
+        };
+      }
     }
   }
 
   // 3. 标准封装正则表
   for (const [regex, [w, h]] of FOOTPRINT_SIZE_MAP) {
     if (regex.test(fp)) return { w, h };
+  }
+
+  if (/MIC|MEMS/i.test(fp)) {
+    return { w: 3.8, h: 3.0 };
   }
 
   // 4. 默认兜底尺寸

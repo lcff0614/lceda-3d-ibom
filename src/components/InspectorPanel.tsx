@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { getComponentGroupKey } from '../core/ingestion/dataMerger';
 import { useProjectStore } from '../core/store/useProjectStore';
+import { buildOnlineModelSearchLinks } from '../core/three/onlineModelResolver';
 
 export const InspectorPanel: React.FC = () => {
   const components = useProjectStore((s) => s.components);
@@ -281,12 +282,48 @@ export const InspectorPanel: React.FC = () => {
                 </div>
 
                 <div className="spec-row">
-                  <span className="spec-key">估算碰撞盒</span>
+                  <span className="spec-key">高亮焊盘形状</span>
                   <span className="spec-val mono">
-                    {selected.estimatedSize.w.toFixed(1)} × {selected.estimatedSize.h.toFixed(1)} mm
+                    {selected.pads && selected.pads.length > 0
+                      ? `${selected.pads.length} 个 Gerber 真实${
+                          selected.pads.some((p) => p.isThroughHole) ? '焊盘/通孔' : '焊盘'
+                        }`
+                      : `封装估算 (${selected.estimatedSize.w.toFixed(1)}×${selected.estimatedSize.h.toFixed(1)}mm)`}
+                  </span>
+                </div>
+
+                <div className="spec-row">
+                  <span className="spec-key">3D 元件模型</span>
+                  <span className="spec-val">
+                    {selected.modelSource === 'lceda-3d' ? (
+                      <span style={{ color: '#34d399', fontSize: 12 }}>LCEDA 导出模型</span>
+                    ) : selected.modelSource === 'online-kicad' ? (
+                      <span style={{ color: '#38bdf8', fontSize: 12 }}>联网匹配 (KiCad)</span>
+                    ) : (
+                      <span style={{ color: 'var(--text-muted)', fontSize: 12 }}>
+                        留空 (按焊盘高亮)
+                      </span>
+                    )}
                   </span>
                 </div>
               </div>
+
+              {selected.modelSource === 'none' && (
+                <div className="model-search-links">
+                  {buildOnlineModelSearchLinks(selected).map((item) => (
+                    <a
+                      key={item.label}
+                      className="model-search-chip"
+                      href={item.url}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      {item.label}
+                      <ExternalLink size={10} />
+                    </a>
+                  ))}
+                </div>
+              )}
             </div>
 
             <div className="spec-section">

@@ -238,3 +238,149 @@ describe('PCB Color Themes', () => {
     expect(customLight.silkscreenHex).toBe('#1a2029');
   });
 });
+
+describe('Gerber Pad & Through-Hole Extraction + Online 3D Resolver', () => {
+  it('extracts circular TP pads, 2-pad SMD resistors, and clusters 2x5 THT header pins with drill holes', async () => {
+    const { assignGerberPadsToComponents } = await import('../gerber/padExtractor');
+    const { resolveKicadStepPath } = await import('../three/onlineModelResolver');
+    const { tagBoardSubstrateMeshes } = await import('../three/stepLoader');
+    const THREE = await import('three');
+
+    const gko = [
+      '%FSLAX33Y33*%',
+      '%MOMM*%',
+      '%ADD10C,0.100*%',
+      'D10*',
+      'G01X0Y0D02*',
+      'X40000Y0D01*',
+      'X40000Y40000D01*',
+      'X0Y40000D01*',
+      'X0Y0D01*',
+      'M02*',
+    ].join('\n');
+
+    // Bottom solder mask openings: TP1 (circle at 30,20), R1 (2 rects at 8,30 & 9.5,30), J1 (2x5 pins centered at 20,20)
+    const j1MaskLines: string[] = [];
+    const j1DrillLines: string[] = [];
+    for (let row = 0; row < 2; row++) {
+      for (let col = 0; col < 5; col++) {
+        const px = Math.round((14.92 + col * 2.54) * 1000);
+        const py = Math.round((18.73 + row * 2.54) * 1000);
+        j1MaskLines.push(row === 0 && col === 0 ? `D12*` : `D10*`);
+        j1MaskLines.push(`X${px}Y${py}D03*`);
+        j1DrillLines.push(`X${px}Y${py}`);
+      }
+    }
+
+    const gbs = [
+      '%FSLAX33Y33*%',
+      '%MOMM*%',
+      '%ADD10C,1.700*%',
+      '%ADD11R,0.700X0.800*%',
+      '%ADD12R,1.700X1.700*%',
+      'D10*',
+      'X30000Y20000D03*', // TP1
+      'D11*',
+      'X8000Y30000D03*', // R1 pad 1
+      'X9500Y30000D03*', // R1 pad 2
+      ...j1MaskLines,
+      'M02*',
+    ].join('\n');
+
+    const drl = [
+      'M48',
+      ';FILE_FORMAT=3:3',
+      'METRIC,TZ',
+      'T1C1.000',
+      '%',
+      'G90',
+      'T1',
+      ...j1DrillLines,
+      'M30',
+    ].join('\n');
+
+    const zip = new JSZip();
+    zip.file('Gerber_BoardOutlineLayer.GKO', gko);
+    zip.file('Gerber_BottomSolderMaskLayer.GBS', gbs);
+    zip.file('Drill_PTH_Through.DRL', drl);
+    const blob = await zip.generateAsync({ type: 'blob' });
+    const board = await parseGerberZip(new File([blob], 'Gerber_Test.zip'));
+
+    const comps: ComponentEntity[] = [
+      {
+        designator: 'TP1',
+        comment: 'TestPoint',
+        footprint: 'TESTPOINT_D1.7',
+        lcscPart: '',
+        x: 30,
+        y: 20,
+        rotation: 0,
+        layer: 'BOTTOM',
+        estimatedSize: { w: 1.7, h: 1.7 },
+      },
+      {
+        designator: 'R1',
+        comment: '10k',
+        footprint: 'R0603',
+        lcscPart: 'C25804',
+        x: 8.75,
+        y: 30,
+        rotation: 0,
+        layer: 'BOTTOM',
+        estimatedSize: { w: 1.7, h: 0.9 },
+      },
+      {
+        designator: 'J1',
+        comment: 'Header 2x5',
+        footprint: 'CUSTOM_10P_CONN', // 即使封装名不规范也应通过通孔网格聚类吸齐 10 个孔
+        lcscPart: '',
+        x: 20,
+        y: 20,
+        rotation: 0,
+        layer: 'BOTTOM',
+        estimatedSize: { w: 2.2, h: 2.2 },
+      },
+    ];
+
+    const align = computeGerberAlignment(board, comps);
+    const enriched = assignGerberPadsToComponents(board, comps, align);
+
+    const tp1 = enriched.find((c) => c.designator === 'TP1')!;
+    expect(tp1.pads).toHaveLength(1);
+    expect(tp1.pads![0].geometry.kind).toBe('circle');
+    expect(tp1.pads![0].isThroughHole).toBe(false);
+
+    const r1 = enriched.find((c) => c.designator === 'R1')!;
+    expect(r1.pads).toHaveLength(2);
+    expect(r1.pads!.every((p) => p.geometry.kind === 'rect')).toBe(true);
+
+    const j1 = enriched.find((c) => c.designator === 'J1')!;
+    const j1BottomPads = j1.pads!.filter((p) => p.layer === 'BOTTOM');
+    expect(j1BottomPads).toHaveLength(10);
+    expect(j1BottomPads.every((p) => p.isThroughHole && p.geometry.holeDiameter === 1.0)).toBe(true);
+    expect(j1BottomPads.some((p) => p.geometry.kind === 'rect')).toBe(true); // Pin 1 square pad
+
+    // 在线 KiCad 封装路径映射校验
+    expect(resolveKicadStepPath({ designator: 'R1', footprint: 'R0603', comment: '10k' })).toBe(
+      'Resistor_SMD.3dshapes/R_0603_1608Metric.step'
+    );
+    expect(resolveKicadStepPath({ designator: 'TP1', footprint: 'TP_1.5', comment: 'TP' })).toBeNull();
+    expect(
+      resolveKicadStepPath({ designator: 'J1', footprint: 'HDR-TH_R2-C5-P2.54', comment: '2x5' })
+    ).toBe('Connector_PinHeader_2.54mm.3dshapes/PinHeader_2x05_P2.54mm_Vertical.step');
+
+    // STEP 基板自动识别测试
+    const group = new THREE.Group();
+    const boardSlab = new THREE.Mesh(new THREE.BoxGeometry(40, 40, 1.6));
+    boardSlab.name = 'PCB_Board';
+    const micPart = new THREE.Mesh(new THREE.BoxGeometry(3.5, 2.6, 1.0));
+    micPart.name = 'M1';
+    micPart.position.set(10, 10, 1.3);
+    group.add(boardSlab, micPart);
+
+    const { substrateCount } = tagBoardSubstrateMeshes(group, { width: 40, height: 40 });
+    expect(substrateCount).toBe(1);
+    expect(boardSlab.userData.isPcbSubstrate).toBe(true);
+    expect(micPart.userData.isPcbSubstrate).toBe(false);
+  });
+});
