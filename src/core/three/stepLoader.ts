@@ -161,13 +161,57 @@ export async function loadStepFile(file: File): Promise<LoadedModelHandle> {
 }
 
 /**
+ * 计算网格在世界 XY 平面上的水平面投影总面积（仅统计法向接近 ±Z 的水平三角面）
+ * 用途：精准区分真正的 PCB 光板（水平面积 >= 42% 板面积）与散布在板四角的元器件合批网格（包围盒很大但实际水平面积 < 18%）！
+ */
+function computeHorizontalProjectedArea(mesh: THREE.Mesh): number {
+  const geo = mesh.geometry;
+  const pos = geo.getAttribute('position');
+  if (!pos || pos.count < 3) return 0;
+
+  const index = geo.getIndex();
+  const triCount = index ? Math.floor(index.count / 3) : Math.floor(pos.count / 3);
+  if (triCount === 0) return 0;
+
+  const mat = mesh.matrixWorld;
+  const v0 = new THREE.Vector3();
+  const v1 = new THREE.Vector3();
+  const v2 = new THREE.Vector3();
+  const e1 = new THREE.Vector3();
+  const e2 = new THREE.Vector3();
+  const cross = new THREE.Vector3();
+
+  let area = 0;
+  for (let t = 0; t < triCount; t++) {
+    const i0 = index ? index.getX(t * 3) : t * 3;
+    const i1 = index ? index.getX(t * 3 + 1) : t * 3 + 1;
+    const i2 = index ? index.getX(t * 3 + 2) : t * 3 + 2;
+
+    v0.fromBufferAttribute(pos, i0).applyMatrix4(mat);
+    v1.fromBufferAttribute(pos, i1).applyMatrix4(mat);
+    v2.fromBufferAttribute(pos, i2).applyMatrix4(mat);
+
+    e1.subVectors(v1, v0);
+    e2.subVectors(v2, v0);
+    cross.crossVectors(e1, e2);
+
+    const len = cross.length();
+    if (len > 1e-8 && Math.abs(cross.z) / len >= 0.8) {
+      area += 0.5 * Math.abs(cross.z);
+    }
+  }
+  return area;
+}
+
+/**
  * 自动识别 3D 装配体（STEP 或 OBJ）中的“原始 PCB 光板基板”网格，并打标 `userData.isPcbSubstrate = true`
- * 以便叠加到 Gerber 高清彩板上时一键隐藏重复基板，只保留真实 3D 元件！
+ * - 使用真实水平投影面积过滤，杜绝把同材质合并的四角贴片/麦克风误判为基板并隐藏
+ * - 安全兜底：如果全部网格都被判定为基板（单一融合模型），则全部保留可见，绝不让 3D 模型变空白
  */
 export function tagBoardSubstrateMeshes(
   root: THREE.Object3D,
   referenceSize?: { width: number; height: number }
-): { substrateBox: THREE.Box3 | null; substrateCount: number } {
+): { substrateBox: THREE.Box3 | null; substrateCount: number; totalMeshCount: number } {
   root.updateMatrixWorld(true);
   const wholeBox = new THREE.Box3().setFromObject(root);
   const wholeSize = new THREE.Vector3();
@@ -177,12 +221,17 @@ export function tagBoardSubstrateMeshes(
   const refH = referenceSize?.height ?? wholeSize.y;
   const refMinSpan = Math.min(refW, refH);
   const refMaxSpan = Math.max(refW, refH);
+  const refArea = Math.max(refW * refH, 1);
 
+  const allMeshes: THREE.Mesh[] = [];
+  const substrateMeshes: THREE.Mesh[] = [];
   const substrateBox = new THREE.Box3();
-  let substrateCount = 0;
 
   root.traverse((obj) => {
     if (!(obj instanceof THREE.Mesh)) return;
+    allMeshes.push(obj);
+    obj.userData.isPcbSubstrate = false;
+
     const box = new THREE.Box3().setFromObject(obj);
     if (box.isEmpty()) return;
     const size = new THREE.Vector3();
@@ -190,31 +239,53 @@ export function tagBoardSubstrateMeshes(
 
     const meshMinXY = Math.min(size.x, size.y);
     const meshMaxXY = Math.max(size.x, size.y);
-    const isFlatSlab = size.z >= 0.2 && size.z <= 3.8;
-    const nameLooksLikeBoard = /\b(pcb|board|substrate|fr4|boardoutline)\b|电路板|基板/i.test(
-      obj.name || ''
-    );
+    // 真正的 PCB 光板可能是 0.4~3.6mm 厚的板体，也可能是 OBJ 里厚度接近 0 的顶/底贴图平面
+    const isFlatSlab = size.z <= 3.6;
+    const matNames = (Array.isArray(obj.material) ? obj.material : [obj.material])
+      .map((m) => m?.name || '')
+      .join(' ');
+    const combinedName = `${obj.name || ''} ${matNames}`;
+    const nameLooksLikeBoard =
+      /\b(pcb|board|substrate|fr4|boardoutline|soldermask|top_?layer|bot(?:tom)?_?layer|silkscreen)\b|电路板|基板/i.test(
+        combinedName
+      );
     const spanMatchesBoard =
       refMinSpan > 5 &&
-      meshMinXY >= refMinSpan * 0.76 &&
-      meshMaxXY >= refMaxSpan * 0.76 &&
-      meshMinXY <= refMinSpan * 1.25 &&
-      meshMaxXY <= refMaxSpan * 1.25;
+      meshMinXY >= refMinSpan * 0.72 &&
+      meshMaxXY >= refMaxSpan * 0.72 &&
+      meshMinXY <= refMinSpan * 1.28 &&
+      meshMaxXY <= refMaxSpan * 1.28;
 
-    const isSubstrate =
-      (isFlatSlab && spanMatchesBoard) ||
-      (nameLooksLikeBoard && isFlatSlab && meshMinXY >= refMinSpan * 0.55);
+    if (!isFlatSlab || !spanMatchesBoard) return;
 
-    obj.userData.isPcbSubstrate = isSubstrate;
+    const horizArea = computeHorizontalProjectedArea(obj);
+    const areaRatio = horizArea / refArea;
+
+    // 真实基板（单面 >= 0.45，双面 ~1.8-2.0），分散在板面各处的元器件合批网格通常 < 0.22
+    const isSubstrate = areaRatio >= 0.42 || (nameLooksLikeBoard && areaRatio >= 0.24);
     if (isSubstrate) {
+      obj.userData.isPcbSubstrate = true;
+      substrateMeshes.push(obj);
       substrateBox.union(box);
-      substrateCount++;
     }
   });
 
+  // 安全保护：如果整个文件只有融合在一起的网格（全部被标成了基板），宁可保留也不全部隐藏
+  if (substrateMeshes.length > 0 && substrateMeshes.length >= allMeshes.length) {
+    for (const m of substrateMeshes) {
+      m.userData.isPcbSubstrate = false;
+    }
+    return {
+      substrateBox,
+      substrateCount: 0,
+      totalMeshCount: allMeshes.length,
+    };
+  }
+
   return {
-    substrateBox: substrateCount > 0 ? substrateBox : null,
-    substrateCount,
+    substrateBox: substrateMeshes.length > 0 ? substrateBox : null,
+    substrateCount: substrateMeshes.length,
+    totalMeshCount: allMeshes.length,
   };
 }
 
@@ -229,7 +300,10 @@ export function applySubstrateStyle(
 ) {
   root.traverse((obj) => {
     if (!(obj instanceof THREE.Mesh)) return;
-    if (!obj.userData.isPcbSubstrate) return;
+    if (!obj.userData.isPcbSubstrate) {
+      obj.visible = true;
+      return;
+    }
 
     obj.visible = !hideSubstrate;
     if (!hideSubstrate && recolorHex) {
@@ -246,19 +320,61 @@ export function applySubstrateStyle(
   });
 }
 
+const KNOWN_CAD_SCALES = [1.0, 0.254, 2.54, 25.4, 10.0, 0.1, 1000.0, 0.001, 0.0254];
+
+function detectOverlayScale(
+  rawSizeX: number,
+  rawSizeY: number,
+  gerberWidth: number,
+  gerberHeight: number
+): number {
+  const rawMax = Math.max(rawSizeX, rawSizeY);
+  const rawMin = Math.min(rawSizeX, rawSizeY);
+  const gerberMax = Math.max(gerberWidth, gerberHeight);
+  const gerberMin = Math.min(gerberWidth, gerberHeight);
+
+  if (rawMax < 1e-5 || gerberMax < 1) return 1.0;
+  const ratio = gerberMax / rawMax;
+  if (ratio >= 0.84 && ratio <= 1.2) return 1.0;
+
+  // 优先吸附常见 CAD 导出单位倍率（嘉立创 10mil=0.254、cm=10、inch=25.4、m=1000）
+  for (const candidate of KNOWN_CAD_SCALES) {
+    if (Math.abs(ratio - candidate) / candidate <= 0.1) {
+      return candidate;
+    }
+  }
+
+  // 若长宽比一致，按实际物理板框比例缩放
+  const rawAspect = rawMin > 1e-5 ? rawMax / rawMin : 1;
+  const gerberAspect = gerberMin > 1e-5 ? gerberMax / gerberMin : 1;
+  if (Math.abs(rawAspect - gerberAspect) / Math.max(gerberAspect, 1) <= 0.25) {
+    return Number(ratio.toFixed(4));
+  }
+
+  return 1.0;
+}
+
+export interface PreparedOverlayResult {
+  wrapper: THREE.Group;
+  visibleMeshCount: number;
+  hiddenSubstrateCount: number;
+  detectedScale: number;
+}
+
 /**
  * 将 LCEDA 导出的 STEP / OBJ 3D 装配体与已居中的 Gerber 3D PCB 自动对齐叠加：
- * - 自动适配 XY/XZ 轴向
+ * - 自动适配 XY/XZ 轴向与单位倍率（兼容 mm / 10mil / cm / inch / m）
  * - 优先使用识别出的原始基板中心作为对齐锚点（不受伸出板边的排针/USB 影响）
- * - 非正方形板自动检测 90° 旋转匹配，并支持用户手动 0°/90°/180°/270° 微调
+ * - 非正方形板自动检测 90° 旋转匹配，并支持用户手动 0°/90°/180°/270° 与上下翻转微调
  */
 export function prepareOverlayOnGerber(
   rawGroup: THREE.Group,
   gerberWidth: number,
   gerberHeight: number,
   hideSourceBoard: boolean,
-  extraRotateZDeg: 0 | 90 | 180 | 270 = 0
-): THREE.Group {
+  extraRotateZDeg: 0 | 90 | 180 | 270 = 0,
+  flipZ = false
+): PreparedOverlayResult {
   const wrapper = new THREE.Group();
   wrapper.name = 'lceda-3d-components-overlay';
 
@@ -272,7 +388,17 @@ export function prepareOverlayOnGerber(
   }
 
   rawGroup.updateMatrixWorld(true);
-  const { substrateBox } = tagBoardSubstrateMeshes(rawGroup, {
+  const rawBox = new THREE.Box3().setFromObject(rawGroup);
+  const rawSize = new THREE.Vector3();
+  rawBox.getSize(rawSize);
+
+  const detectedScale = detectOverlayScale(rawSize.x, rawSize.y, gerberWidth, gerberHeight);
+  if (Math.abs(detectedScale - 1) > 1e-4) {
+    rawGroup.scale.setScalar(detectedScale);
+    rawGroup.updateMatrixWorld(true);
+  }
+
+  const { substrateBox, substrateCount, totalMeshCount } = tagBoardSubstrateMeshes(rawGroup, {
     width: gerberWidth,
     height: gerberHeight,
   });
@@ -286,7 +412,7 @@ export function prepareOverlayOnGerber(
   // 将模型以基板中心归零至原点
   rawGroup.position.sub(anchorCenter);
 
-  // 非正方形板如果 STEP 长宽与 Gerber 恰好互换，自动旋转 90°
+  // 非正方形板如果 STEP/OBJ 长宽与 Gerber 恰好互换，自动旋转 90°
   let autoRotZ = 0;
   if (Math.abs(gerberWidth - gerberHeight) > 2.5) {
     const directErr =
@@ -299,11 +425,21 @@ export function prepareOverlayOnGerber(
   }
 
   wrapper.add(rawGroup);
-  wrapper.rotation.z = (((autoRotZ + extraRotateZDeg) % 360) * Math.PI) / 180;
+  wrapper.rotation.set(
+    flipZ ? Math.PI : 0,
+    0,
+    (((autoRotZ + extraRotateZDeg) % 360) * Math.PI) / 180
+  );
   applySubstrateStyle(rawGroup, hideSourceBoard);
   wrapper.updateMatrixWorld(true);
 
-  return wrapper;
+  const hiddenCount = hideSourceBoard ? substrateCount : 0;
+  return {
+    wrapper,
+    visibleMeshCount: Math.max(0, totalMeshCount - hiddenCount),
+    hiddenSubstrateCount: hiddenCount,
+    detectedScale,
+  };
 }
 
 /**

@@ -210,15 +210,36 @@ export const PcbAppearancePopover: React.FC = () => {
             </div>
 
             {hasOverlayOnGerber && (
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={cycleOverlayRotation}
-                title="若 STEP/OBJ 相对 Gerber 旋转了 90°/180°，点击微调叠加角度"
-              >
-                <RotateCw size={12} />
-                叠加角度微调 ({pcbAppearance.overlayRotateZ}°)
-              </button>
+              <div className="finish-row">
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  style={{ flex: 1 }}
+                  onClick={cycleOverlayRotation}
+                  title="若 STEP/OBJ 相对 Gerber 旋转了 90°/180°，点击微调叠加角度"
+                >
+                  <RotateCw size={12} />
+                  旋转 ({pcbAppearance.overlayRotateZ}°)
+                </button>
+                <button
+                  type="button"
+                  className={`btn btn-sm ${pcbAppearance.overlayFlipZ ? 'btn-active' : ''}`}
+                  style={{ flex: 1 }}
+                  onClick={() => updatePcbAppearance({ overlayFlipZ: !pcbAppearance.overlayFlipZ })}
+                  title="若 3D 元件跑到了板的另一面，点击上下翻转叠加层"
+                >
+                  上下翻转
+                </button>
+              </div>
+            )}
+
+            {fileStatus.overlayStats && (
+              <div className="appearance-meta mono" style={{ color: '#34d399' }}>
+                3D 元件: {fileStatus.overlayStats.visibleMeshCount} 网格 · 隐藏基板{' '}
+                {fileStatus.overlayStats.hiddenSubstrateCount}
+                {Math.abs(fileStatus.overlayStats.detectedScale - 1) > 0.01 &&
+                  ` · 缩放 ${fileStatus.overlayStats.detectedScale}×`}
+              </div>
             )}
 
             <div className="appearance-label" style={{ marginTop: 2 }}>

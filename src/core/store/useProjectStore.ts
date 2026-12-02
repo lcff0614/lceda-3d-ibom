@@ -248,7 +248,15 @@ function composeActiveSceneModel(opts: {
   components: ComponentEntity[];
   modelType: LoadedFileStatus['modelType'];
   isAutoModel: boolean;
-}): { handle: LoadedModelHandle | null; overlayRoot: THREE.Object3D | null } {
+}): {
+  handle: LoadedModelHandle | null;
+  overlayRoot: THREE.Object3D | null;
+  overlayStats?: {
+    visibleMeshCount: number;
+    hiddenSubstrateCount: number;
+    detectedScale: number;
+  };
+} {
   const {
     gerberBoard,
     componentModelHandle,
@@ -265,20 +273,39 @@ function composeActiveSceneModel(opts: {
     const gerberHandle = buildGerber3DModel(gerberBoard, appearance, boardThickness);
     const root = new THREE.Group();
     root.name = 'gerber-composite-pcb';
+    root.userData.preNormalizedBounds = {
+      minX: -gerberBoard.width / 2,
+      maxX: gerberBoard.width / 2,
+      minY: -gerberBoard.height / 2,
+      maxY: gerberBoard.height / 2,
+      width: gerberBoard.width,
+      height: gerberBoard.height,
+      thickness: boardThickness,
+    };
     root.add(gerberHandle.group);
 
     let overlayRoot: THREE.Object3D | null = null;
+    let overlayStats:
+      | { visibleMeshCount: number; hiddenSubstrateCount: number; detectedScale: number }
+      | undefined;
+
     if (componentModelHandle && appearance.show3DComponents) {
       componentModelHandle.group.parent?.remove(componentModelHandle.group);
-      const overlay = prepareOverlayOnGerber(
+      const prepared = prepareOverlayOnGerber(
         componentModelHandle.group,
         gerberBoard.width,
         gerberBoard.height,
         appearance.hideSourceBoard,
-        appearance.overlayRotateZ
+        appearance.overlayRotateZ,
+        appearance.overlayFlipZ
       );
-      root.add(overlay);
-      overlayRoot = overlay;
+      root.add(prepared.wrapper);
+      overlayRoot = prepared.wrapper;
+      overlayStats = {
+        visibleMeshCount: prepared.visibleMeshCount,
+        hiddenSubstrateCount: prepared.hiddenSubstrateCount,
+        detectedScale: prepared.detectedScale,
+      };
     }
 
     if (onlineModelHandle && appearance.show3DComponents && appearance.missingModelStrategy === 'online') {
@@ -300,6 +327,7 @@ function composeActiveSceneModel(opts: {
         },
       },
       overlayRoot,
+      overlayStats,
     };
   }
 
@@ -665,6 +693,8 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
         isAutoModel: nextIsAutoModel,
       });
 
+      nextFileStatus.overlayStats = composed.overlayStats;
+
       if (composed.overlayRoot && finalEntities.length > 0) {
         const covered = detectCoveredDesignators(
           composed.overlayRoot,
@@ -717,8 +747,15 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
 
       const matchedPadsComps = finalEntities.filter((c) => (c.pads?.length ?? 0) > 0).length;
       const padNote =
-        nextGerberBoard && matchedPadsComps > 0 ? ` · 已提取 ${matchedPadsComps} 颗真实焊盘形状` : '';
-      get().showToast(`已成功导入：${summaryParts.join(' + ')}${padNote}`, 'success');
+        nextGerberBoard && matchedPadsComps > 0 ? ` · ${matchedPadsComps} 颗真实焊盘` : '';
+      const overlayNote = composed.overlayStats
+        ? ` · 3D 网格 ${composed.overlayStats.visibleMeshCount} 个${
+            Math.abs(composed.overlayStats.detectedScale - 1) > 0.01
+              ? ` (已自动缩放 ${composed.overlayStats.detectedScale}×)`
+              : ''
+          }`
+        : '';
+      get().showToast(`已成功导入：${summaryParts.join(' + ')}${padNote}${overlayNote}`, 'success');
 
       // 如果用户开启了“联网匹配缺失 3D 封装”，异步补齐缺失的标准封装
       if (state.pcbAppearance.missingModelStrategy === 'online' && finalEntities.length > 0) {
@@ -872,7 +909,13 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
     });
 
     let nextComponents = state.components;
-    if (composed.overlayRoot && state.components.length > 0 && patch.overlayRotateZ !== undefined) {
+    if (
+      composed.overlayRoot &&
+      state.components.length > 0 &&
+      (patch.overlayRotateZ !== undefined ||
+        patch.overlayFlipZ !== undefined ||
+        patch.hideSourceBoard !== undefined)
+    ) {
       const covered = detectCoveredDesignators(
         composed.overlayRoot,
         state.components,
@@ -890,6 +933,10 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
       modelHandle: composed.handle,
       modelVersion: state.modelVersion + 1,
       components: nextComponents,
+      fileStatus: {
+        ...state.fileStatus,
+        overlayStats: composed.overlayStats,
+      },
     });
 
     // 若刚切换到“联网补齐缺失 3D 封装”，触发异步加载；切回“留空”时清除在线状态计数

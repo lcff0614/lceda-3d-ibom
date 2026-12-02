@@ -50,6 +50,14 @@ export function normalizeModelGroup(
   rawGroup.rotation.set(0, 0, 0);
   rawGroup.scale.set(1, 1, 1);
 
+  // Gerber 合成板已严格在 XY 平面归零对齐 (0, 0, 0)，不得按单面/伸出器件包围盒二次平移
+  const preBounds = rawGroup.userData?.preNormalizedBounds as BoardBounds | undefined;
+  if (preBounds) {
+    wrapper.add(rawGroup);
+    wrapper.updateMatrixWorld(true);
+    return { wrapper, bounds: preBounds };
+  }
+
   if (axisMode === 'XZ') {
     // 将 Y-up 平面模型旋转 90° 到 XY 平面 (+Z 朝上)
     rawGroup.rotation.x = Math.PI / 2;

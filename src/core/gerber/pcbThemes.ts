@@ -120,6 +120,7 @@ export const DEFAULT_PCB_APPEARANCE: PcbAppearance = {
   hideSourceBoard: true,
   missingModelStrategy: 'empty',
   overlayRotateZ: 0,
+  overlayFlipZ: false,
 };
 
 function parseHexRgb(hex: string): [number, number, number] {
