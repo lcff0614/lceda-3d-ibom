@@ -5,12 +5,15 @@
 ## 核心功能
 
 - **零配置拖拽导入与自动编码清洗**
-  - 按文件后缀、ZIP 内容及表头特征自动嗅探识别 `OBJ.zip`（或散落 `OBJ + MTL + 贴图`）、`BOM_*.csv`、`PickAndPlace_*.csv`。
+  - 按文件后缀、ZIP 内容、Gerber X2 属性及表头特征自动嗅探识别 **`Gerber.zip`**（或散落 `.GTL/.GBL/.GTS/.GBS/.GTO/.GBO/.GKO/.DRL`）、**`OBJ.zip`**（或散落 `OBJ + MTL + 贴图`）、`BOM_*.csv`、`PickAndPlace_*.csv`。
   - 支持直接拖入打包了全部文件的单个 `.zip`。
   - 自动解码 `UTF-16LE`、`UTF-8-BOM`、`UTF-8` 与 `GB18030/GBK`，自动标准化 `mm` / `mil` / `in` 坐标单位并展开合并位号（如 `C1,C2,C3`）。
+- **纯前端 Gerber 真实制板还原 + PCB 颜色/工艺自由切换**
+  - 内置 Gerber RS-274X（含 Aperture Macros、G36/G37 覆铜区、圆弧与极性）与 Excellon 钻孔解析器，1:1 还原真实板框、异形焊盘、铜皮走线、精准丝印与钻孔，并与坐标文件自动毫米级对齐。
+  - 支持随时手动切换 **PCB 阻焊颜色**（嘉立创蓝 / 经典绿 / 哑光黑 / 极光白 / 中国红 / 尊贵紫 / 明快黄 / 自定义色盘）、**表面工艺**（沉金 ENIG / 喷锡 HASL）以及**铜皮/焊盘/丝印/钻孔图层显隐**。
 - **纯内存 OBJ+MTL 3D 渲染（完整保留丝印与焊盘贴图）**
   - 使用 `JSZip` + `URL.createObjectURL` + `THREE.LoadingManager.setURLModifier` 在浏览器内存中直接加载丝印纹理。
-  - 若暂未上传 3D 模型，可按坐标自动生成带丝印与焊盘的虚拟 PCB 预览，并内置一块 **TLV320ADC6140 音频 ADC 开发板演示工程** 一键体验。
+  - 若暂未上传 Gerber 或 OBJ 模型，可按坐标自动生成带丝印与焊盘的虚拟 PCB 预览，并内置一块 **TLV320ADC6140 音频 ADC 开发板演示工程** 一键体验。
 - **两级空间对齐 & 两点基准校准器**
   - 默认包围盒居中对齐 + 一键 `Y 轴翻转` / `XY-XZ 轴向切换` / 手动微调。
   - 内置**两点基准校准向导**：依次点击板面两个已知位号的焊盘中心，自动通过 2D 仿射变换反推出精确的 `(offsetX, offsetY, scale, flipY)` 并持久化保存。

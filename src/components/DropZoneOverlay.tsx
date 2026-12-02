@@ -81,7 +81,7 @@ export const DropZoneOverlay: React.FC = () => {
         ref={fileInputRef}
         type="file"
         multiple
-        accept=".zip,.obj,.mtl,.png,.jpg,.jpeg,.step,.stp,.csv,.tsv,.txt"
+        accept=".zip,.gbr,.gtl,.gbl,.gts,.gbs,.gto,.gbo,.gko,.gm1,.drl,.xln,.obj,.mtl,.png,.jpg,.jpeg,.step,.stp,.csv,.tsv,.txt"
         style={{ display: 'none' }}
         onChange={handleFilePick}
       />
@@ -97,7 +97,7 @@ export const DropZoneOverlay: React.FC = () => {
                 {hasProject ? '松开鼠标以追加或更新工程文件' : 'PCB 3D 焊接辅助查询系统'}
               </h2>
               <p style={{ margin: '3px 0 0', fontSize: 12.5, color: 'var(--text-secondary)' }}>
-                将嘉立创 EDA 导出的 3 个标准文件直接拖入窗口，自动完成编码清洗、位号融合与 3D 空间对齐
+                将嘉立创 EDA 导出的 Gerber.zip（或 OBJ.zip）、BOM 与坐标文件直接拖入窗口，自动还原真实焊盘与丝印
               </p>
             </div>
           </div>
@@ -125,12 +125,14 @@ export const DropZoneOverlay: React.FC = () => {
               ) : (
                 <Box size={14} color="#38bdf8" />
               )}
-              1. 3D 模型 (推荐 OBJ.zip)
+              1. PCB 图层/模型 (推荐 Gerber.zip / OBJ.zip)
             </div>
             <div className="file-slot-desc">
               {fileStatus.modelFileName
-                ? fileStatus.modelFileName
-                : '内存解压 OBJ + MTL + 丝印贴图，完整保留焊盘与丝印文字'}
+                ? fileStatus.gerberSummary
+                  ? `${fileStatus.modelFileName} (${fileStatus.gerberSummary.widthMm}×${fileStatus.gerberSummary.heightMm}mm)`
+                  : fileStatus.modelFileName
+                : '解析真实板框、铜皮走线、异形焊盘、精准丝印与钻孔，支持自由切换 PCB 阻焊颜色'}
             </div>
           </div>
 

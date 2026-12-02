@@ -7,6 +7,7 @@ import { PickController } from '../core/three/pickController';
 import { SceneManager } from '../core/three/sceneManager';
 import { computeAutoAlignment, normalizeModelGroup } from '../core/three/spatialAligner';
 import type { BoardBounds } from '../types/pcb';
+import { PcbAppearancePopover } from './PcbAppearancePopover';
 
 interface HoverPopup {
   x: number;
@@ -26,11 +27,13 @@ export const Viewport3D: React.FC = () => {
   const modelWrapperRef = useRef<THREE.Group | null>(null);
   const boundsRef = useRef<BoardBounds | null>(null);
   const pointerDownPosRef = useRef<{ x: number; y: number } | null>(null);
+  const lastCameraFitVersionRef = useRef<number>(-1);
 
   const [hoverPopup, setHoverPopup] = useState<HoverPopup | null>(null);
 
   const modelHandle = useProjectStore((s) => s.modelHandle);
   const modelVersion = useProjectStore((s) => s.modelVersion);
+  const cameraFitVersion = useProjectStore((s) => s.cameraFitVersion);
   const components = useProjectStore((s) => s.components);
   const alignment = useProjectStore((s) => s.alignment);
   const alignmentDirty = useProjectStore((s) => s.alignmentDirty);
@@ -109,7 +112,11 @@ export const Viewport3D: React.FC = () => {
     modelWrapperRef.current = wrapper;
     boundsRef.current = bounds;
 
-    sceneMgr.fitToBounds(bounds, false);
+    // 仅在加载新模型/新工程时自动重置视角，切换 PCB 颜色或图层开关时保持当前视角
+    if (lastCameraFitVersionRef.current !== cameraFitVersion) {
+      lastCameraFitVersionRef.current = cameraFitVersion;
+      sceneMgr.fitToBounds(bounds, false);
+    }
 
     // 若用户尚未做过手动/持久校准，自动按模型包围盒居中对齐碰撞盒
     if (!alignmentDirty && components.length > 0) {
@@ -122,7 +129,7 @@ export const Viewport3D: React.FC = () => {
       updateAlignment(auto, false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [modelHandle, modelVersion, alignment.axisMode]);
+  }, [modelHandle, modelVersion, cameraFitVersion, alignment.axisMode]);
 
   // 3. 当器件列表变化时重建 InstancedMesh
   useEffect(() => {
@@ -340,6 +347,8 @@ export const Viewport3D: React.FC = () => {
 
       {/* 右上角快捷视口工具 */}
       <div className="hud-top-right">
+        <PcbAppearancePopover />
+
         <button
           id="btn-lock-layer"
           className={`btn btn-sm ${lockedLayer ? 'btn-amber' : ''}`}

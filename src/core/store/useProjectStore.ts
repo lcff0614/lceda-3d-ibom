@@ -9,8 +9,17 @@ import type {
   CplRawRecord,
   LoadedFileStatus,
   MergeDiagnostics,
+  PcbAppearance,
 } from '../../types/pcb';
 import { DEMO_BOM_CSV, DEMO_CPL_TSV, DEMO_PROJECT_NAME } from '../demo/sampleProject';
+import {
+  buildGerber3DModel,
+  computeGerberAlignment,
+  parseGerberZip,
+  parseLooseGerberFiles,
+  type GerberBoardData,
+} from '../gerber/gerberRenderer';
+import { DEFAULT_PCB_APPEARANCE } from '../gerber/pcbThemes';
 import { parseBomCsv } from '../ingestion/bomParser';
 import { parseCplCsv } from '../ingestion/cplParser';
 import {
@@ -35,6 +44,7 @@ import {
 
 const STORAGE_SOLDER_PREFIX = 'pcb3d_solder_v1_';
 const STORAGE_ALIGN_PREFIX = 'pcb3d_align_v1_';
+const STORAGE_APPEARANCE_KEY = 'pcb3d_appearance_v1';
 
 export type FilterStatus = 'all' | 'unsoldered' | 'soldered';
 
@@ -65,9 +75,14 @@ interface ProjectStore {
   diagnostics: MergeDiagnostics | null;
   fileStatus: LoadedFileStatus;
 
-  // 3D 模型句柄与版本（用于通知 Viewport3D 重建场景对象）
+  // 解析后的 Gerber 原始数据（用于实时切换 PCB 颜色/工艺/图层而不重复解析）
+  gerberBoard: GerberBoardData | null;
+  pcbAppearance: PcbAppearance;
+
+  // 3D 模型句柄与版本（modelVersion 触发网格刷新，cameraFitVersion 仅在换模型时重置视角）
   modelHandle: LoadedModelHandle | null;
   modelVersion: number;
+  cameraFitVersion: number;
   isAutoModel: boolean;
 
   alignment: AlignmentTransform;
@@ -103,6 +118,7 @@ interface ProjectStore {
   ingestFiles: (files: File[]) => Promise<void>;
   loadDemoProject: () => void;
   resetProject: () => void;
+  updatePcbAppearance: (patch: Partial<PcbAppearance>) => void;
 
   setCameraLayer: (layer: BoardLayer) => void;
   setLockedLayer: (layer: BoardLayer | null) => void;
@@ -179,6 +195,28 @@ function savePersistedAlignment(projectHash: string, alignment: AlignmentTransfo
   }
 }
 
+function loadPersistedAppearance(): PcbAppearance {
+  try {
+    const raw = localStorage.getItem(STORAGE_APPEARANCE_KEY);
+    if (!raw) return { ...DEFAULT_PCB_APPEARANCE };
+    const parsed = JSON.parse(raw);
+    if (parsed && typeof parsed === 'object') {
+      return { ...DEFAULT_PCB_APPEARANCE, ...parsed };
+    }
+    return { ...DEFAULT_PCB_APPEARANCE };
+  } catch {
+    return { ...DEFAULT_PCB_APPEARANCE };
+  }
+}
+
+function savePersistedAppearance(appearance: PcbAppearance) {
+  try {
+    localStorage.setItem(STORAGE_APPEARANCE_KEY, JSON.stringify(appearance));
+  } catch {
+    // 忽略配额异常
+  }
+}
+
 let toastCounter = 0;
 let cameraSeq = 0;
 
@@ -202,8 +240,12 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
     cplCount: 0,
   },
 
+  gerberBoard: null,
+  pcbAppearance: loadPersistedAppearance(),
+
   modelHandle: null,
   modelVersion: 0,
+  cameraFitVersion: 0,
   isAutoModel: false,
 
   alignment: { ...DEFAULT_ALIGNMENT },
@@ -239,7 +281,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
       if (get().toast?.id === id) {
         set({ toast: null });
       }
-    }, 3600);
+    }, 4500);
   },
 
   ingestFiles: async (files: File[]) => {
@@ -252,22 +294,27 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
 
       let nextBom = state.rawBom;
       let nextCpl = state.rawCpl;
+      let nextGerberBoard = state.gerberBoard;
       let nextModelHandle = state.modelHandle;
       let nextModelVersion = state.modelVersion;
+      let nextCameraFitVersion = state.cameraFitVersion;
       let nextIsAutoModel = state.isAutoModel;
       let nextProjectName = state.projectName;
       const nextFileStatus: LoadedFileStatus = { ...state.fileStatus };
       let suggestedAxisMode = state.alignment.axisMode;
       let loadedNewModel = false;
+      let stepOnlyWarning = false;
 
       // 如果之前在演示模式，上传真实文件时先清空演示残留数据
       if (state.fileStatus.modelType === 'demo') {
         nextBom = [];
         nextCpl = [];
+        nextGerberBoard = null;
         nextModelHandle?.dispose();
         nextModelHandle = null;
         nextFileStatus.modelFileName = null;
         nextFileStatus.modelType = null;
+        nextFileStatus.gerberSummary = undefined;
         nextFileStatus.bomFileName = null;
         nextFileStatus.bomCount = 0;
         nextFileStatus.cplFileName = null;
@@ -277,6 +324,10 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
 
       const bomFile = classified.find((f) => f.kind === 'bom');
       const cplFile = classified.find((f) => f.kind === 'cpl');
+      const gerberZipFile = classified.find((f) => f.kind === 'model-gerber-zip');
+      const looseGerberFiles = classified
+        .filter((f) => f.kind === 'model-gerber')
+        .map((f) => f.file);
       const objZipFile = classified.find((f) => f.kind === 'model-obj-zip');
       const looseObjFile = classified.find((f) => f.kind === 'model-obj');
       const looseMtlFile = classified.find((f) => f.kind === 'model-mtl');
@@ -309,28 +360,72 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
         summaryParts.push(`坐标 (${nextCpl.length} 器件)`);
       }
 
-      if (objZipFile) {
-        const handle = await loadLcedaObjZip(objZipFile.file);
+      if (gerberZipFile) {
+        const board = await parseGerberZip(gerberZipFile.file);
+        const handle = buildGerber3DModel(board, state.pcbAppearance, state.alignment.boardThickness);
         nextModelHandle?.dispose();
+        nextGerberBoard = board;
         nextModelHandle = handle;
         nextModelVersion++;
+        nextCameraFitVersion++;
+        nextIsAutoModel = false;
+        loadedNewModel = true;
+        suggestedAxisMode = 'XY';
+        nextFileStatus.modelFileName = gerberZipFile.name;
+        nextFileStatus.modelType = 'gerber-zip';
+        nextFileStatus.gerberSummary = board.summary;
+        nextProjectName = gerberZipFile.name.replace(/^Gerber[_-]?/i, '').replace(/\.zip$/i, '');
+        summaryParts.push(
+          `Gerber (${board.summary.widthMm}×${board.summary.heightMm}mm, ${board.summary.layers.length} 层)`
+        );
+      } else if (looseGerberFiles.length > 0) {
+        const board = await parseLooseGerberFiles(looseGerberFiles);
+        const handle = buildGerber3DModel(board, state.pcbAppearance, state.alignment.boardThickness);
+        nextModelHandle?.dispose();
+        nextGerberBoard = board;
+        nextModelHandle = handle;
+        nextModelVersion++;
+        nextCameraFitVersion++;
+        nextIsAutoModel = false;
+        loadedNewModel = true;
+        suggestedAxisMode = 'XY';
+        nextFileStatus.modelFileName = `${board.sourceName} (${looseGerberFiles.length} 个 Gerber 文件)`;
+        nextFileStatus.modelType = 'gerber';
+        nextFileStatus.gerberSummary = board.summary;
+        if (!nextProjectName) {
+          nextProjectName = board.sourceName;
+        }
+        summaryParts.push(
+          `Gerber (${board.summary.widthMm}×${board.summary.heightMm}mm, ${board.summary.layers.length} 层)`
+        );
+      } else if (objZipFile) {
+        const handle = await loadLcedaObjZip(objZipFile.file);
+        nextModelHandle?.dispose();
+        nextGerberBoard = null;
+        nextModelHandle = handle;
+        nextModelVersion++;
+        nextCameraFitVersion++;
         nextIsAutoModel = false;
         loadedNewModel = true;
         suggestedAxisMode = detectSuggestedAxisMode(handle.group);
         nextFileStatus.modelFileName = objZipFile.name;
         nextFileStatus.modelType = 'obj-zip';
+        nextFileStatus.gerberSummary = undefined;
         nextProjectName = objZipFile.name.replace(/\.zip$/i, '');
         summaryParts.push('3D 模型 (OBJ.zip)');
       } else if (looseObjFile) {
         const handle = await loadLooseObjFiles(looseObjFile.file, looseMtlFile?.file, looseTexFiles);
         nextModelHandle?.dispose();
+        nextGerberBoard = null;
         nextModelHandle = handle;
         nextModelVersion++;
+        nextCameraFitVersion++;
         nextIsAutoModel = false;
         loadedNewModel = true;
         suggestedAxisMode = detectSuggestedAxisMode(handle.group);
         nextFileStatus.modelFileName = looseObjFile.name;
         nextFileStatus.modelType = 'obj';
+        nextFileStatus.gerberSummary = undefined;
         if (!nextProjectName) {
           nextProjectName = looseObjFile.name.replace(/\.obj$/i, '');
         }
@@ -338,26 +433,29 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
       } else if (stepFile) {
         nextFileStatus.modelFileName = stepFile.name;
         nextFileStatus.modelType = 'step';
-        get().showToast(
-          '检测到 STEP 模型：建议优先导出嘉立创 OBJ 压缩包以保留丝印与焊盘贴图（当前已启用虚拟基板预览）',
-          'warning'
-        );
+        nextFileStatus.gerberSummary = undefined;
+        stepOnlyWarning = true;
       }
 
       if (summaryParts.length === 0 && !stepFile) {
         set({ isLoading: false });
-        get().showToast('未识别到有效的 OBJ / BOM / 坐标文件，请检查文件内容', 'error');
+        get().showToast('未识别到有效的 Gerber / OBJ / BOM / 坐标文件，请检查文件内容', 'error');
         return;
       }
 
       const { entities, diagnostics } = mergeBomAndCpl(nextBom, nextCpl);
       const bomGroups = buildBomGroups(entities);
 
-      // 若用户尚未上传 3D 模型但已有坐标数据，自动生成带丝印和焊盘的虚拟 PCB
+      // 若用户尚未上传真实模型但已有坐标数据，自动生成带丝印和焊盘的虚拟 PCB
       if ((!nextModelHandle || nextIsAutoModel) && entities.length > 0 && !loadedNewModel) {
         nextModelHandle?.dispose();
-        nextModelHandle = buildFallbackBoardMesh(entities, 1.6);
+        nextModelHandle = buildFallbackBoardMesh(
+          entities,
+          state.alignment.boardThickness,
+          state.pcbAppearance
+        );
         nextModelVersion++;
+        nextCameraFitVersion++;
         nextIsAutoModel = true;
         suggestedAxisMode = 'XY';
       }
@@ -366,12 +464,25 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
       const persistedSoldered = loadPersistedSoldered(projectHash);
       const persistedAlign = loadPersistedAlignment(projectHash);
 
-      const nextAlignment: AlignmentTransform = persistedAlign
-        ? persistedAlign
-        : {
-            ...DEFAULT_ALIGNMENT,
-            axisMode: suggestedAxisMode,
-          };
+      let nextAlignment: AlignmentTransform;
+      let nextAlignmentDirty: boolean;
+
+      if (persistedAlign) {
+        nextAlignment = persistedAlign;
+        nextAlignmentDirty = true;
+      } else if (nextGerberBoard) {
+        nextAlignment = computeGerberAlignment(nextGerberBoard, entities, {
+          boardThickness: state.alignment.boardThickness,
+          hitboxOpacity: state.alignment.hitboxOpacity,
+        });
+        nextAlignmentDirty = true; // 已根据 Gerber 物理坐标精确对齐
+      } else {
+        nextAlignment = {
+          ...DEFAULT_ALIGNMENT,
+          axisMode: suggestedAxisMode,
+        };
+        nextAlignmentDirty = false;
+      }
 
       set({
         projectName: nextProjectName || '未命名 PCB 工程',
@@ -384,11 +495,13 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
         bomGroups,
         diagnostics,
         fileStatus: nextFileStatus,
+        gerberBoard: nextGerberBoard,
         modelHandle: nextModelHandle,
         modelVersion: nextModelVersion,
+        cameraFitVersion: nextCameraFitVersion,
         isAutoModel: nextIsAutoModel,
         alignment: nextAlignment,
-        alignmentDirty: Boolean(persistedAlign),
+        alignmentDirty: nextAlignmentDirty,
         solderedMap: persistedSoldered,
         selectedDesignator: null,
         hoveredDesignator: null,
@@ -396,7 +509,14 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
         calibration: { step: 'idle', point1: null, point2: null },
       });
 
-      get().showToast(`已成功导入：${summaryParts.join(' + ')}`, 'success');
+      if (stepOnlyWarning) {
+        get().showToast(
+          '暂不支持直接渲染 .step 模型，当前为虚拟基板预览；请导入嘉立创 Gerber.zip 或 OBJ.zip 以显示真实焊盘与丝印',
+          'warning'
+        );
+      } else {
+        get().showToast(`已成功导入：${summaryParts.join(' + ')}`, 'success');
+      }
     } catch (err) {
       set({ isLoading: false });
       const msg = err instanceof Error ? err.message : '文件解析失败';
@@ -405,14 +525,14 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
   },
 
   loadDemoProject: () => {
-    const prev = get().modelHandle;
-    prev?.dispose();
+    const state = get();
+    state.modelHandle?.dispose();
 
     const bomRecords = parseBomCsv(DEMO_BOM_CSV);
     const cplRecords = parseCplCsv(DEMO_CPL_TSV);
     const { entities, diagnostics } = mergeBomAndCpl(bomRecords, cplRecords);
     const bomGroups = buildBomGroups(entities);
-    const demoModel = buildDemoPcbModel(entities);
+    const demoModel = buildDemoPcbModel(entities, state.pcbAppearance);
     const projectHash = computeProjectHash(entities, DEMO_PROJECT_NAME);
     const persistedSoldered = loadPersistedSoldered(projectHash);
 
@@ -427,7 +547,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
       bomGroups,
       diagnostics,
       fileStatus: {
-        modelFileName: 'AudioADC_TLV320_3D.obj.zip (内置示例)',
+        modelFileName: 'AudioADC_TLV320 (内置示例)',
         modelType: 'demo',
         bomFileName: 'BOM_AudioADC_Rev2.1.csv',
         bomEncoding: 'UTF-8',
@@ -436,8 +556,10 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
         cplEncoding: 'UTF-16LE',
         cplCount: cplRecords.length,
       },
+      gerberBoard: null,
       modelHandle: demoModel,
-      modelVersion: get().modelVersion + 1,
+      modelVersion: state.modelVersion + 1,
+      cameraFitVersion: state.cameraFitVersion + 1,
       isAutoModel: false,
       alignment: {
         ...DEFAULT_ALIGNMENT,
@@ -459,7 +581,6 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
       calibration: { step: 'idle', point1: null, point2: null },
     });
 
-    // 默认聚焦到第一组高频阻容（100nF）方便一进来就体验批量高亮，或者选中 U1
     const u1 = entities.find((c) => c.designator === 'U1');
     if (u1) {
       set({
@@ -468,7 +589,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
       });
     }
 
-    get().showToast('已加载音频 ADC 演示板：支持旋转翻转、点击器件、同货号高亮与焊接打卡', 'success');
+    get().showToast('已加载音频 ADC 演示板：支持切换 PCB 颜色、旋转翻转、同货号高亮与焊接打卡', 'success');
   },
 
   resetProject: () => {
@@ -485,13 +606,16 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
       fileStatus: {
         modelFileName: null,
         modelType: null,
+        gerberSummary: undefined,
         bomFileName: null,
         bomCount: 0,
         cplFileName: null,
         cplCount: 0,
       },
+      gerberBoard: null,
       modelHandle: null,
       modelVersion: get().modelVersion + 1,
+      cameraFitVersion: get().cameraFitVersion + 1,
       isAutoModel: false,
       alignment: { ...DEFAULT_ALIGNMENT },
       alignmentDirty: false,
@@ -501,6 +625,46 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
       solderedMap: {},
       showCalibrationBar: false,
       calibration: { step: 'idle', point1: null, point2: null },
+    });
+  },
+
+  updatePcbAppearance: (patch) => {
+    const state = get();
+    const nextAppearance: PcbAppearance = { ...state.pcbAppearance, ...patch };
+    savePersistedAppearance(nextAppearance);
+
+    let nextHandle = state.modelHandle;
+    let nextModelVersion = state.modelVersion;
+
+    if (state.gerberBoard) {
+      const rebuilt = buildGerber3DModel(
+        state.gerberBoard,
+        nextAppearance,
+        state.alignment.boardThickness
+      );
+      state.modelHandle?.dispose();
+      nextHandle = rebuilt;
+      nextModelVersion++;
+    } else if (state.fileStatus.modelType === 'demo' && state.components.length > 0) {
+      const rebuilt = buildDemoPcbModel(state.components, nextAppearance);
+      state.modelHandle?.dispose();
+      nextHandle = rebuilt;
+      nextModelVersion++;
+    } else if (state.isAutoModel && state.components.length > 0) {
+      const rebuilt = buildFallbackBoardMesh(
+        state.components,
+        state.alignment.boardThickness,
+        nextAppearance
+      );
+      state.modelHandle?.dispose();
+      nextHandle = rebuilt;
+      nextModelVersion++;
+    }
+
+    set({
+      pcbAppearance: nextAppearance,
+      modelHandle: nextHandle,
+      modelVersion: nextModelVersion,
     });
   },
 

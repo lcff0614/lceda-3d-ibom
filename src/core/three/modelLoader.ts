@@ -2,7 +2,8 @@ import JSZip from 'jszip';
 import * as THREE from 'three';
 import { MTLLoader } from 'three/examples/jsm/loaders/MTLLoader.js';
 import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
-import type { ComponentEntity } from '../../types/pcb';
+import type { ComponentEntity, PcbAppearance } from '../../types/pcb';
+import { DEFAULT_PCB_APPEARANCE, resolvePcbTheme } from '../gerber/pcbThemes';
 
 export interface LoadedModelHandle {
   group: THREE.Group;
@@ -139,7 +140,8 @@ export function disposeObject3D(root: THREE.Object3D) {
  */
 export function buildFallbackBoardMesh(
   components: ComponentEntity[],
-  boardThickness = 1.6
+  boardThickness = 1.6,
+  appearance: PcbAppearance = DEFAULT_PCB_APPEARANCE
 ): LoadedModelHandle {
   let minX = -35;
   let maxX = 35;
@@ -176,14 +178,18 @@ export function buildFallbackBoardMesh(
     components,
     centerOffset: { x: centerX, y: centerY },
     detailed3DParts: false,
-    boardTitle: 'VIRTUAL PCB PREVIEW',
+    boardTitle: 'VIRTUAL PCB PREVIEW (导入 Gerber.zip 可显示真实焊盘与丝印)',
+    appearance,
   });
 }
 
 /**
  * 为内置示例工程生成高颜值程序化 3D PCB 模型（含双面丝印贴图、沉金焊盘、典型元器件 3D 封装）
  */
-export function buildDemoPcbModel(components: ComponentEntity[]): LoadedModelHandle {
+export function buildDemoPcbModel(
+  components: ComponentEntity[],
+  appearance: PcbAppearance = DEFAULT_PCB_APPEARANCE
+): LoadedModelHandle {
   return buildProceduralPcbGroup({
     width: 68,
     height: 46,
@@ -192,6 +198,7 @@ export function buildDemoPcbModel(components: ComponentEntity[]): LoadedModelHan
     centerOffset: { x: 0, y: 0 },
     detailed3DParts: true,
     boardTitle: 'AUDIO-ADC-REV2.1  TLV320ADC6140',
+    appearance,
   });
 }
 
@@ -203,12 +210,14 @@ interface ProceduralPcbOptions {
   centerOffset: { x: number; y: number };
   detailed3DParts: boolean;
   boardTitle: string;
+  appearance: PcbAppearance;
 }
 
 function createSilkscreenTexture(
   opts: ProceduralPcbOptions,
   layer: 'TOP' | 'BOTTOM'
 ): THREE.CanvasTexture {
+  const theme = resolvePcbTheme(opts.appearance);
   const pxPerMm = 24;
   const cw = Math.min(2048, Math.max(512, Math.round(opts.width * pxPerMm)));
   const ch = Math.min(2048, Math.max(512, Math.round(opts.height * pxPerMm)));
@@ -218,25 +227,35 @@ function createSilkscreenTexture(
   canvas.height = ch;
   const ctx = canvas.getContext('2d')!;
 
-  // 哑光深绿阻焊油墨底色
-  ctx.fillStyle = '#0c3b29';
+  // 阻焊油墨底色（随 PCB 颜色主题动态切换）
+  ctx.fillStyle = theme.substrateHex;
   ctx.fillRect(0, 0, cw, ch);
 
   // 微妙的铜箔覆铜纹理与走线感
-  ctx.strokeStyle = 'rgba(26, 112, 76, 0.45)';
-  ctx.lineWidth = Math.max(1, cw / 520);
-  for (let i = 1; i < 12; i++) {
-    const y = (ch / 12) * i;
-    ctx.beginPath();
-    ctx.moveTo(cw * 0.05, y);
-    ctx.lineTo(cw * 0.95, y);
-    ctx.stroke();
+  if (opts.appearance.showCopper) {
+    ctx.save();
+    ctx.globalAlpha = 0.35;
+    ctx.strokeStyle = theme.copperUnderMaskHex;
+    ctx.lineWidth = Math.max(1, cw / 520);
+    for (let i = 1; i < 12; i++) {
+      const y = (ch / 12) * i;
+      ctx.beginPath();
+      ctx.moveTo(cw * 0.05, y);
+      ctx.lineTo(cw * 0.95, y);
+      ctx.stroke();
+    }
+    ctx.restore();
   }
 
   // 板边细丝印外框
-  ctx.strokeStyle = 'rgba(232, 241, 236, 0.75)';
-  ctx.lineWidth = Math.max(2, cw / 450);
-  ctx.strokeRect(cw * 0.015, ch * 0.02, cw * 0.97, ch * 0.96);
+  if (opts.appearance.showSilkscreen) {
+    ctx.save();
+    ctx.globalAlpha = 0.72;
+    ctx.strokeStyle = theme.silkscreenHex;
+    ctx.lineWidth = Math.max(2, cw / 450);
+    ctx.strokeRect(cw * 0.015, ch * 0.02, cw * 0.97, ch * 0.96);
+    ctx.restore();
+  }
 
   const toCanvasX = (cadX: number) => {
     const relX = cadX - opts.centerOffset.x;
@@ -249,47 +268,54 @@ function createSilkscreenTexture(
     return norm * ch;
   };
 
-  // 四角定位孔（沉金环 + 钻孔）
-  const holeMargin = 3.5;
-  const holes = [
-    [-opts.width / 2 + holeMargin, -opts.height / 2 + holeMargin],
-    [opts.width / 2 - holeMargin, -opts.height / 2 + holeMargin],
-    [-opts.width / 2 + holeMargin, opts.height / 2 - holeMargin],
-    [opts.width / 2 - holeMargin, opts.height / 2 - holeMargin],
-  ];
-  for (const [hx, hy] of holes) {
-    const cx = toCanvasX(hx + opts.centerOffset.x);
-    const cy = toCanvasY(hy + opts.centerOffset.y);
-    const rOuter = (2.6 / opts.width) * cw;
-    const rInner = (1.55 / opts.width) * cw;
-    ctx.fillStyle = '#d4af37';
-    ctx.beginPath();
-    ctx.arc(cx, cy, rOuter, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = '#0a0e13';
-    ctx.beginPath();
-    ctx.arc(cx, cy, rInner, 0, Math.PI * 2);
-    ctx.fill();
+  // 四角定位孔（沉金/喷锡环 + 钻孔）
+  if (opts.appearance.showDrills) {
+    const holeMargin = 3.5;
+    const holes = [
+      [-opts.width / 2 + holeMargin, -opts.height / 2 + holeMargin],
+      [opts.width / 2 - holeMargin, -opts.height / 2 + holeMargin],
+      [-opts.width / 2 + holeMargin, opts.height / 2 - holeMargin],
+      [opts.width / 2 - holeMargin, opts.height / 2 - holeMargin],
+    ];
+    for (const [hx, hy] of holes) {
+      const cx = toCanvasX(hx + opts.centerOffset.x);
+      const cy = toCanvasY(hy + opts.centerOffset.y);
+      const rOuter = (2.2 / opts.width) * cw;
+      const rInner = (1.35 / opts.width) * cw;
+      if (opts.appearance.showPads) {
+        ctx.fillStyle = theme.padHex;
+        ctx.beginPath();
+        ctx.arc(cx, cy, rOuter, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.fillStyle = theme.drillHoleHex;
+      ctx.beginPath();
+      ctx.arc(cx, cy, rInner, 0, Math.PI * 2);
+      ctx.fill();
+    }
   }
 
   // 板面标题丝印
-  ctx.fillStyle = 'rgba(235, 245, 240, 0.85)';
-  ctx.font = `600 ${Math.round(cw * 0.02)}px "JetBrains Mono", monospace`;
-  ctx.textAlign = 'left';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(
-    `${opts.boardTitle}  [${layer}]`,
-    cw * 0.08,
-    ch * 0.93
-  );
+  if (opts.appearance.showSilkscreen) {
+    ctx.save();
+    ctx.globalAlpha = 0.82;
+    ctx.fillStyle = theme.silkscreenHex;
+    ctx.font = `600 ${Math.round(cw * 0.017)}px "JetBrains Mono", monospace`;
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(`${opts.boardTitle}  [${layer}]`, cw * 0.08, ch * 0.93);
+    ctx.restore();
+  }
 
-  // 为该面每个元器件绘制沉金焊盘 + 丝印轮廓 + 清晰位号
+  // 为该面每个元器件绘制焊盘 + 丝印轮廓 + 清晰位号
   const layerComps = opts.components.filter((c) => c.layer === layer);
   for (const c of layerComps) {
     const cx = toCanvasX(c.x);
     const cy = toCanvasY(c.y);
     const pw = (c.estimatedSize.w / opts.width) * cw;
     const ph = (c.estimatedSize.h / opts.height) * ch;
+    const isTestPoint = /^TP\d*/i.test(c.designator) || /TESTPOINT|TP[-_]/i.test(c.footprint);
+    const isHeader = /^(J|P|CN|H)\d*/i.test(c.designator) && /HDR|HEADER|PIN|2X|1X|CONN|IDC/i.test(c.footprint);
 
     ctx.save();
     ctx.translate(cx, cy);
@@ -297,50 +323,83 @@ function createSilkscreenTexture(
     ctx.rotate(rotRad);
 
     // 焊盘绘制
-    ctx.fillStyle = '#d8b24c';
-    if (pw <= ph * 1.4 && pw > (3.5 / opts.width) * cw) {
-      // IC 类多引脚沉金焊盘（四周）
-      const pinsPerSide = Math.max(4, Math.min(8, Math.round(pw / 10)));
-      const padW = pw / (pinsPerSide * 2.1);
-      const padL = Math.max(4, pw * 0.14);
-      for (let i = 0; i < pinsPerSide; i++) {
-        const offset = -pw * 0.36 + (pw * 0.72 * i) / Math.max(1, pinsPerSide - 1);
-        ctx.fillRect(offset - padW / 2, -ph / 2 - padL * 0.35, padW, padL);
-        ctx.fillRect(offset - padW / 2, ph / 2 - padL * 0.65, padW, padL);
-        ctx.fillRect(-pw / 2 - padL * 0.35, offset - padW / 2, padL, padW);
-        ctx.fillRect(pw / 2 - padL * 0.65, offset - padW / 2, padL, padW);
+    if (opts.appearance.showPads) {
+      ctx.fillStyle = theme.padHex;
+      if (isTestPoint) {
+        // 圆形测试点焊盘
+        const r = Math.max(4, Math.min(pw, ph) * 0.45);
+        ctx.beginPath();
+        ctx.arc(0, 0, r, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (isHeader) {
+        // 多针直插通孔焊盘阵列
+        const cols = Math.max(2, Math.min(12, Math.round(c.estimatedSize.w / 2.54)));
+        const rows = c.estimatedSize.h >= 4.0 ? 2 : 1;
+        const rPad = Math.max(3.5, Math.min(pw / (cols * 2.4), ph / (rows * 2.4)));
+        for (let r = 0; r < rows; r++) {
+          for (let col = 0; col < cols; col++) {
+            const px = cols === 1 ? 0 : -pw * 0.36 + (pw * 0.72 * col) / (cols - 1);
+            const py = rows === 1 ? 0 : -ph * 0.25 + (ph * 0.5 * r) / (rows - 1);
+            ctx.fillStyle = theme.padHex;
+            ctx.beginPath();
+            ctx.arc(px, py, rPad, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.fillStyle = theme.drillHoleHex;
+            ctx.beginPath();
+            ctx.arc(px, py, rPad * 0.52, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+      } else if (pw <= ph * 1.4 && pw > (3.5 / opts.width) * cw) {
+        // IC 类多引脚焊盘（四周）
+        const pinsPerSide = Math.max(4, Math.min(8, Math.round(pw / 10)));
+        const padW = pw / (pinsPerSide * 2.1);
+        const padL = Math.max(4, pw * 0.14);
+        for (let i = 0; i < pinsPerSide; i++) {
+          const offset = -pw * 0.36 + (pw * 0.72 * i) / Math.max(1, pinsPerSide - 1);
+          ctx.fillRect(offset - padW / 2, -ph / 2 - padL * 0.35, padW, padL);
+          ctx.fillRect(offset - padW / 2, ph / 2 - padL * 0.65, padW, padL);
+          ctx.fillRect(-pw / 2 - padL * 0.35, offset - padW / 2, padL, padW);
+          ctx.fillRect(pw / 2 - padL * 0.65, offset - padW / 2, padL, padW);
+        }
+        ctx.fillRect(-pw * 0.24, -ph * 0.24, pw * 0.48, ph * 0.48);
+      } else {
+        // 阻容二端 SMD 焊盘
+        const padW = Math.max(3, pw * 0.3);
+        ctx.fillRect(-pw / 2 - padW * 0.15, -ph * 0.44, padW, ph * 0.88);
+        ctx.fillRect(pw / 2 - padW * 0.85, -ph * 0.44, padW, ph * 0.88);
       }
-      // 中央散热焊盘
-      ctx.fillRect(-pw * 0.24, -ph * 0.24, pw * 0.48, ph * 0.48);
-    } else {
-      // 阻容二端 SMD 焊盘
-      const padW = Math.max(3, pw * 0.3);
-      ctx.fillRect(-pw / 2 - padW * 0.15, -ph * 0.44, padW, ph * 0.88);
-      ctx.fillRect(pw / 2 - padW * 0.85, -ph * 0.44, padW, ph * 0.88);
     }
 
     // 丝印外框
-    ctx.strokeStyle = 'rgba(240, 246, 242, 0.82)';
-    ctx.lineWidth = Math.max(1.2, cw / 900);
-    ctx.strokeRect(-pw * 0.54, -ph * 0.54, pw * 1.08, ph * 1.08);
+    if (opts.appearance.showSilkscreen && !isTestPoint) {
+      ctx.save();
+      ctx.globalAlpha = 0.82;
+      ctx.strokeStyle = theme.silkscreenHex;
+      ctx.lineWidth = Math.max(1.2, cw / 900);
+      ctx.strokeRect(-pw * 0.54, -ph * 0.54, pw * 1.08, ph * 1.08);
 
-    // 极性/1脚点
-    if (/^(U|D|LED|J|Q)/i.test(c.designator)) {
-      ctx.fillStyle = '#f8fafc';
-      ctx.beginPath();
-      ctx.arc(-pw * 0.62, -ph * 0.45, Math.max(2.2, cw / 520), 0, Math.PI * 2);
-      ctx.fill();
+      // 极性/1脚点
+      if (/^(U|D|LED|J|Q|M|MIC)/i.test(c.designator)) {
+        ctx.fillStyle = theme.silkscreenHex;
+        ctx.beginPath();
+        ctx.arc(-pw * 0.62, -ph * 0.45, Math.max(2.2, cw / 520), 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
     }
 
     ctx.restore();
 
     // 丝印位号文字
-    ctx.fillStyle = 'rgba(245, 250, 247, 0.92)';
-    const fontSize = Math.max(11, Math.min(20, Math.round(cw * 0.0145)));
-    ctx.font = `600 ${fontSize}px "JetBrains Mono", monospace`;
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'bottom';
-    ctx.fillText(c.designator, cx, cy - ph * 0.62 - 2);
+    if (opts.appearance.showSilkscreen) {
+      ctx.fillStyle = theme.silkscreenHex;
+      const fontSize = Math.max(11, Math.min(20, Math.round(cw * 0.0145)));
+      ctx.font = `600 ${fontSize}px "JetBrains Mono", monospace`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'bottom';
+      ctx.fillText(c.designator, cx, cy - ph * 0.62 - 2);
+    }
   }
 
   const texture = new THREE.CanvasTexture(canvas);
@@ -353,22 +412,23 @@ function buildProceduralPcbGroup(opts: ProceduralPcbOptions): LoadedModelHandle 
   const group = new THREE.Group();
   group.name = 'procedural-pcb-board';
 
+  const theme = resolvePcbTheme(opts.appearance);
   const topTex = createSilkscreenTexture(opts, 'TOP');
   const bottomTex = createSilkscreenTexture(opts, 'BOTTOM');
 
   const edgeMat = new THREE.MeshStandardMaterial({
-    color: 0x2f4b37,
+    color: theme.edgeHex,
     roughness: 0.72,
     metalness: 0.08,
   });
   const topMat = new THREE.MeshStandardMaterial({
     map: topTex,
-    roughness: 0.42,
+    roughness: theme.roughness,
     metalness: 0.14,
   });
   const bottomMat = new THREE.MeshStandardMaterial({
     map: bottomTex,
-    roughness: 0.42,
+    roughness: theme.roughness,
     metalness: 0.14,
   });
 

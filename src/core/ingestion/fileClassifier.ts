@@ -1,5 +1,10 @@
 import JSZip from 'jszip';
 import Papa from 'papaparse';
+import {
+  isGerberOrDrillExtension,
+  isLikelyExcellonContent,
+  isLikelyGerberContent,
+} from '../gerber/layerIdentifier';
 import { decodeBufferAuto, type DecodedTextResult } from './encoding';
 import { normalizeHeader } from './bomParser';
 
@@ -8,6 +13,8 @@ export type ClassifiedFileKind =
   | 'model-obj'
   | 'model-mtl'
   | 'model-texture'
+  | 'model-gerber-zip'
+  | 'model-gerber'
   | 'model-step'
   | 'bom'
   | 'cpl'
@@ -67,7 +74,7 @@ function hasBomHeaders(rows: string[][]): boolean {
 
 /**
  * 嗅探并分类用户拖拽进来的所有文件（不依赖文件名，按扩展名 + ZIP 内容 + CSV 表头特征自动识别）
- * 若用户把 OBJ.zip、BOM.csv、CPL.csv 全部打包进同一个总 ZIP，也会自动拆包展开分类！
+ * 支持 Gerber.zip、OBJ.zip、散落 Gerber/OBJ 文件，以及包含全部文件的综合 ZIP！
  */
 export async function classifyDroppedFiles(inputFiles: File[]): Promise<ClassifiedFile[]> {
   const results: ClassifiedFile[] = [];
@@ -78,11 +85,28 @@ export async function classifyDroppedFiles(inputFiles: File[]): Promise<Classifi
     if (lowerName.endsWith('.zip')) {
       try {
         const zip = await JSZip.loadAsync(file);
-        const entryNames = Object.keys(zip.files).filter((k) => !zip.files[k].dir);
+        const entryNames = Object.keys(zip.files).filter(
+          (k) => !zip.files[k].dir && !k.startsWith('__MACOSX/') && !k.includes('/._')
+        );
         const hasObj = entryNames.some((n) => n.toLowerCase().endsWith('.obj'));
-        const csvEntries = entryNames.filter((n) => /\.(csv|tsv|txt)$/i.test(n));
+        const gerberEntries = entryNames.filter((n) => isGerberOrDrillExtension(n));
+        const hasGerber = gerberEntries.length > 0;
+        const csvEntries = entryNames.filter((n) => /\.(csv|tsv)$/i.test(n));
+        const nestedZips = entryNames.filter((n) => n.toLowerCase().endsWith('.zip'));
 
-        if (hasObj && csvEntries.length === 0) {
+        // 纯 Gerber.zip（嘉立创导出里常带 "PCB下单必读.txt"，忽略无害 txt）
+        if (hasGerber && !hasObj && csvEntries.length === 0 && nestedZips.length === 0) {
+          results.push({
+            kind: 'model-gerber-zip',
+            file,
+            name: file.name,
+            reason: `检测到 Gerber 制板压缩包 (${gerberEntries.length} 个图层/钻孔文件)`,
+          });
+          continue;
+        }
+
+        // 纯 OBJ.zip
+        if (hasObj && !hasGerber && csvEntries.length === 0 && nestedZips.length === 0) {
           results.push({
             kind: 'model-obj-zip',
             file,
@@ -92,7 +116,15 @@ export async function classifyDroppedFiles(inputFiles: File[]): Promise<Classifi
           continue;
         }
 
-        // 如果 ZIP 同时打包了模型与 CSV 或只打包了多个文件，自动解包递归分类
+        // 综合压缩包：同时打包了 Gerber / OBJ / BOM / CPL 或嵌套 ZIP
+        if (hasGerber) {
+          results.push({
+            kind: 'model-gerber-zip',
+            file,
+            name: file.name,
+            reason: `从综合压缩包中提取 Gerber 图层 (${gerberEntries.length} 个文件)`,
+          });
+        }
         if (hasObj) {
           results.push({
             kind: 'model-obj-zip',
@@ -116,7 +148,10 @@ export async function classifyDroppedFiles(inputFiles: File[]): Promise<Classifi
           } else if (/\.(csv|tsv|txt)$/i.test(baseLower)) {
             const innerBuf = await entry.async('arraybuffer');
             const innerFile = new File([innerBuf], baseName, { type: 'text/csv' });
-            results.push(classifyTextBuffer(innerFile, innerBuf));
+            const classified = classifyTextBuffer(innerFile, innerBuf);
+            if (classified.kind !== 'unknown') {
+              results.push(classified);
+            }
           } else if (/\.(step|stp)$/i.test(baseLower)) {
             const innerBlob = await entry.async('blob');
             results.push({
@@ -154,6 +189,11 @@ export async function classifyDroppedFiles(inputFiles: File[]): Promise<Classifi
       continue;
     }
 
+    if (isGerberOrDrillExtension(lowerName)) {
+      results.push({ kind: 'model-gerber', file, name: file.name, reason: 'Gerber / 钻孔图层文件' });
+      continue;
+    }
+
     if (lowerName.endsWith('.step') || lowerName.endsWith('.stp')) {
       results.push({ kind: 'model-step', file, name: file.name, reason: 'STEP 3D 模型' });
       continue;
@@ -161,7 +201,22 @@ export async function classifyDroppedFiles(inputFiles: File[]): Promise<Classifi
 
     if (/\.(csv|tsv|txt)$/i.test(lowerName) || file.type.startsWith('text/')) {
       const buffer = await file.arrayBuffer();
-      results.push(classifyTextBuffer(file, buffer));
+      const textClassified = classifyTextBuffer(file, buffer);
+      if (
+        textClassified.kind === 'unknown' &&
+        textClassified.decoded &&
+        (isLikelyGerberContent(textClassified.decoded.text) ||
+          isLikelyExcellonContent(textClassified.decoded.text))
+      ) {
+        results.push({
+          kind: 'model-gerber',
+          file,
+          name: file.name,
+          reason: '识别为 Gerber / Excellon 钻孔文件',
+        });
+      } else {
+        results.push(textClassified);
+      }
       continue;
     }
 
