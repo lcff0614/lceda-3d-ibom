@@ -6,6 +6,7 @@ import { HitboxManager } from '../core/three/hitboxManager';
 import { PickController } from '../core/three/pickController';
 import { SceneManager } from '../core/three/sceneManager';
 import { computeAutoAlignment, normalizeModelGroup } from '../core/three/spatialAligner';
+import { applyComponentVisibility } from '../core/three/stepLoader';
 import type { BoardBounds } from '../types/pcb';
 import { PcbAppearancePopover } from './PcbAppearancePopover';
 
@@ -34,6 +35,8 @@ export const Viewport3D: React.FC = () => {
   const modelHandle = useProjectStore((s) => s.modelHandle);
   const modelVersion = useProjectStore((s) => s.modelVersion);
   const cameraFitVersion = useProjectStore((s) => s.cameraFitVersion);
+  const gerberBoard = useProjectStore((s) => s.gerberBoard);
+  const pcbAppearance = useProjectStore((s) => s.pcbAppearance);
   const components = useProjectStore((s) => s.components);
   const alignment = useProjectStore((s) => s.alignment);
   const alignmentDirty = useProjectStore((s) => s.alignmentDirty);
@@ -168,6 +171,25 @@ export const Viewport3D: React.FC = () => {
     solderedSet,
     dimSoldered,
     activeLayer,
+  ]);
+
+  // 5b. 实时按焊接状态控制每个 3D 元器件显隐（未焊接不显示模型，已焊接立即显示）
+  useEffect(() => {
+    const wrapper = modelWrapperRef.current;
+    if (!wrapper) return;
+    const effectiveMode = pcbAppearance.show3DComponents
+      ? pcbAppearance.componentVisibilityMode
+      : 'none';
+    const hideSubstrate = Boolean(gerberBoard && pcbAppearance.hideSourceBoard);
+    applyComponentVisibility(wrapper, solderedMap, effectiveMode, hideSubstrate);
+  }, [
+    modelHandle,
+    modelVersion,
+    solderedMap,
+    gerberBoard,
+    pcbAppearance.show3DComponents,
+    pcbAppearance.componentVisibilityMode,
+    pcbAppearance.hideSourceBoard,
   ]);
 
   // 6. 渲染两点校准十字标记点

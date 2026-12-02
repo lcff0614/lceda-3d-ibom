@@ -673,6 +673,12 @@ function buildProceduralPcbGroup(opts: ProceduralPcbOptions): LoadedModelHandle 
 
       partGroup.position.set(relX, relY, sign * (opts.thickness / 2));
       partGroup.rotation.z = (comp.rotation * Math.PI) / 180;
+      partGroup.traverse((obj) => {
+        if (obj instanceof THREE.Mesh) {
+          obj.userData.boundDesignator = comp.designator;
+          obj.userData.isOverlayPart = true;
+        }
+      });
       group.add(partGroup);
     }
   }

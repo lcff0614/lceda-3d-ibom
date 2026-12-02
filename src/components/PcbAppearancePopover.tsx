@@ -188,57 +188,111 @@ export const PcbAppearancePopover: React.FC = () => {
               )}
             </div>
 
-            <div className="layer-toggle-grid">
-              <label className="layer-check">
-                <input
-                  type="checkbox"
-                  checked={pcbAppearance.show3DComponents}
-                  onChange={(e) => updatePcbAppearance({ show3DComponents: e.target.checked })}
-                />
-                显示 3D 元件
-              </label>
-              {hasOverlayOnGerber && (
-                <label className="layer-check" title="隐藏 STEP/OBJ 自带的粗糙光板，露出下方高清 Gerber 彩板">
+            <div className="finish-row">
+              <button
+                type="button"
+                className={`btn btn-sm ${
+                  pcbAppearance.componentVisibilityMode === 'soldered-only' &&
+                  pcbAppearance.show3DComponents
+                    ? 'btn-active'
+                    : ''
+                }`}
+                style={{ flex: 1, padding: '0 6px' }}
+                onClick={() =>
+                  updatePcbAppearance({
+                    show3DComponents: true,
+                    componentVisibilityMode: 'soldered-only',
+                  })
+                }
+                title="未焊接器件隐藏 3D 模型，标记已焊接后立即显示"
+              >
+                仅已焊
+              </button>
+              <button
+                type="button"
+                className={`btn btn-sm ${
+                  pcbAppearance.componentVisibilityMode === 'all' && pcbAppearance.show3DComponents
+                    ? 'btn-active'
+                    : ''
+                }`}
+                style={{ flex: 1, padding: '0 6px' }}
+                onClick={() =>
+                  updatePcbAppearance({
+                    show3DComponents: true,
+                    componentVisibilityMode: 'all',
+                  })
+                }
+                title="预览全部 3D 元器件模型"
+              >
+                全部显示
+              </button>
+              <button
+                type="button"
+                className={`btn btn-sm ${
+                  pcbAppearance.componentVisibilityMode === 'none' || !pcbAppearance.show3DComponents
+                    ? 'btn-active'
+                    : ''
+                }`}
+                style={{ flex: 1, padding: '0 6px' }}
+                onClick={() =>
+                  updatePcbAppearance({
+                    show3DComponents: false,
+                    componentVisibilityMode: 'none',
+                  })
+                }
+                title="隐藏全部 3D 元器件模型，仅看光板与焊盘"
+              >
+                隐藏
+              </button>
+            </div>
+
+            {hasOverlayOnGerber && (
+              <>
+                <label
+                  className="layer-check"
+                  title="隐藏 STEP/OBJ 自带的粗糙光板，露出下方高清 Gerber 彩板"
+                >
                   <input
                     type="checkbox"
                     checked={pcbAppearance.hideSourceBoard}
                     onChange={(e) => updatePcbAppearance({ hideSourceBoard: e.target.checked })}
                   />
-                  隐藏原基板
+                  隐藏原模型基板（仅保留 3D 元器件）
                 </label>
-              )}
-            </div>
 
-            {hasOverlayOnGerber && (
-              <div className="finish-row">
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  style={{ flex: 1 }}
-                  onClick={cycleOverlayRotation}
-                  title="若 STEP/OBJ 相对 Gerber 旋转了 90°/180°，点击微调叠加角度"
-                >
-                  <RotateCw size={12} />
-                  旋转 ({pcbAppearance.overlayRotateZ}°)
-                </button>
-                <button
-                  type="button"
-                  className={`btn btn-sm ${pcbAppearance.overlayFlipZ ? 'btn-active' : ''}`}
-                  style={{ flex: 1 }}
-                  onClick={() => updatePcbAppearance({ overlayFlipZ: !pcbAppearance.overlayFlipZ })}
-                  title="若 3D 元件跑到了板的另一面，点击上下翻转叠加层"
-                >
-                  上下翻转
-                </button>
-              </div>
+                <div className="finish-row">
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    style={{ flex: 1 }}
+                    onClick={cycleOverlayRotation}
+                    title="若 STEP/OBJ 相对 Gerber 旋转了 90°/180°，点击微调叠加角度"
+                  >
+                    <RotateCw size={12} />
+                    旋转 ({pcbAppearance.overlayRotateZ}°)
+                  </button>
+                  <button
+                    type="button"
+                    className={`btn btn-sm ${pcbAppearance.overlayFlipZ ? 'btn-active' : ''}`}
+                    style={{ flex: 1 }}
+                    onClick={() =>
+                      updatePcbAppearance({ overlayFlipZ: !pcbAppearance.overlayFlipZ })
+                    }
+                    title="若 3D 元件跑到了板的另一面，点击上下翻转叠加层"
+                  >
+                    上下翻转
+                  </button>
+                </div>
+              </>
             )}
 
             {fileStatus.overlayStats && (
               <div className="appearance-meta mono" style={{ color: '#34d399' }}>
-                3D 元件: {fileStatus.overlayStats.visibleMeshCount} 网格 · 隐藏基板{' '}
-                {fileStatus.overlayStats.hiddenSubstrateCount}
+                3D 绑定 {fileStatus.overlayStats.boundComponentCount ?? 0} 颗
+                {Boolean(fileStatus.overlayStats.siblingClonedCount) &&
+                  ` + 同封装补齐 ${fileStatus.overlayStats.siblingClonedCount} 颗`}
                 {Math.abs(fileStatus.overlayStats.detectedScale - 1) > 0.01 &&
-                  ` · 缩放 ${fileStatus.overlayStats.detectedScale}×`}
+                  ` · ${fileStatus.overlayStats.detectedScale}×`}
               </div>
             )}
 

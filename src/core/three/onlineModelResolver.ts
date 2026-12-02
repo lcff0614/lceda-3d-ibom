@@ -208,6 +208,12 @@ export async function buildOnlineMissingModelsGroup(
     }
 
     instance.name = `online-${comp.designator}`;
+    instance.traverse((obj) => {
+      if (obj instanceof THREE.Mesh) {
+        obj.userData.boundDesignator = comp.designator;
+        obj.userData.isOverlayPart = true;
+      }
+    });
     root.add(instance);
     matchedDesignators.add(comp.designator);
   }
