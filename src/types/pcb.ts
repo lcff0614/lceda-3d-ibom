@@ -62,9 +62,39 @@ export interface BomGroup {
   components: ComponentEntity[];
 }
 
+export type PcbColorPresetId =
+  | 'blue'
+  | 'green'
+  | 'black'
+  | 'white'
+  | 'red'
+  | 'purple'
+  | 'yellow'
+  | 'custom';
+
+export type SurfaceFinishId = 'enig' | 'hasl';
+
+export interface PcbAppearance {
+  preset: PcbColorPresetId;
+  customHex: string;
+  finish: SurfaceFinishId;
+  showCopper: boolean;
+  showPads: boolean;
+  showSilkscreen: boolean;
+  showDrills: boolean;
+}
+
+export interface GerberLayerSummary {
+  layers: string[];
+  drillCount: number;
+  widthMm: number;
+  heightMm: number;
+}
+
 export interface LoadedFileStatus {
   modelFileName: string | null;
-  modelType: 'obj-zip' | 'obj' | 'step' | 'demo' | null;
+  modelType: 'obj-zip' | 'obj' | 'gerber-zip' | 'gerber' | 'step' | 'demo' | null;
+  gerberSummary?: GerberLayerSummary;
   bomFileName: string | null;
   bomEncoding?: string;
   bomCount: number;

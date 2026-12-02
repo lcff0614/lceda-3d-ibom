@@ -122,7 +122,7 @@ export function App() {
         ref={fileInputRef}
         type="file"
         multiple
-        accept=".zip,.obj,.mtl,.png,.jpg,.jpeg,.step,.stp,.csv,.tsv,.txt"
+        accept=".zip,.gbr,.gtl,.gbl,.gts,.gbs,.gto,.gbo,.gko,.gm1,.drl,.xln,.obj,.mtl,.png,.jpg,.jpeg,.step,.stp,.csv,.tsv,.txt"
         style={{ display: 'none' }}
         onChange={handleUploadChange}
       />
