@@ -191,3 +191,24 @@ export interface BoardBounds {
   height: number;
   thickness: number;
 }
+
+export interface HistoryFileMeta {
+  name: string;
+  localPath: string;
+  size: number;
+  type: string;
+  lastModified: number;
+  hasLocalHandle: boolean;
+}
+
+export interface ProjectHistoryRecord {
+  id: string;
+  projectName: string;
+  projectHash: string;
+  files: HistoryFileMeta[];
+  totalSize: number;
+  componentCount: number;
+  importedAt: number;
+  lastAccessedAt: number;
+}
+

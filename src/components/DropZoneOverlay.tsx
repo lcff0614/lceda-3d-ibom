@@ -9,7 +9,13 @@ import {
   ShieldCheck,
   Upload,
 } from 'lucide-react';
+import {
+  extractDroppedFileEntries,
+  PCB_FILE_ACCEPT_ATTR,
+  pickLocalFiles,
+} from '../core/storage/filePicker';
 import { useProjectStore } from '../core/store/useProjectStore';
+import { ProjectHistoryTable } from './ProjectHistoryTable';
 
 export const DropZoneOverlay: React.FC = () => {
   const hasProject = useProjectStore((s) => s.hasProject);
@@ -44,10 +50,12 @@ export const DropZoneOverlay: React.FC = () => {
       e.preventDefault();
       dragDepthRef.current = 0;
       setIsDraggingWindow(false);
-      const dropped = Array.from(e.dataTransfer?.files ?? []);
-      if (dropped.length > 0) {
-        void ingestFiles(dropped);
-      }
+      const entriesPromise = extractDroppedFileEntries(e.dataTransfer);
+      void entriesPromise.then((entries) => {
+        if (entries.length > 0) {
+          void ingestFiles(entries);
+        }
+      });
     };
 
     window.addEventListener('dragenter', onDragEnter);
@@ -70,6 +78,15 @@ export const DropZoneOverlay: React.FC = () => {
     e.target.value = '';
   };
 
+  const handleTriggerClick = () => {
+    if (isLoading) return;
+    void pickLocalFiles(fileInputRef.current).then((entries) => {
+      if (entries && entries.length > 0) {
+        void ingestFiles(entries);
+      }
+    });
+  };
+
   // 已进入工程时，仅在拖拽文件经过窗口时显示半透明覆盖层
   if (hasProject && !isDraggingWindow) {
     return null;
@@ -81,12 +98,12 @@ export const DropZoneOverlay: React.FC = () => {
         ref={fileInputRef}
         type="file"
         multiple
-        accept=".zip,.gbr,.gtl,.gbl,.gts,.gbs,.gto,.gbo,.gko,.gm1,.drl,.xln,.obj,.mtl,.png,.jpg,.jpeg,.step,.stp,.csv,.tsv,.txt"
+        accept={PCB_FILE_ACCEPT_ATTR}
         style={{ display: 'none' }}
         onChange={handleFilePick}
       />
 
-      <div className="dropzone-card">
+      <div className={`dropzone-card ${!hasProject ? 'dropzone-card-landing' : ''}`}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
             <div className="brand-mark" style={{ width: 38, height: 38, borderRadius: 10 }}>
@@ -106,11 +123,11 @@ export const DropZoneOverlay: React.FC = () => {
         <div
           id="dropzone-trigger"
           className={`dropzone-area ${isDraggingWindow ? 'dragging' : ''}`}
-          onClick={() => fileInputRef.current?.click()}
+          onClick={handleTriggerClick}
         >
           <Upload size={28} color="#38bdf8" />
           <div style={{ fontSize: 14, fontWeight: 600 }}>
-            {isLoading ? '正在解析文件与构建 3D 场景...' : '拖拽文件到此处，或点击选择多个文件'}
+            {isLoading ? '正在解析文件与构建 3D 场景...' : '拖拽文件或文件夹到此处，或点击选择多个文件'}
           </div>
           <div style={{ fontSize: 12, color: 'var(--text-secondary)' }}>
             推荐同时拖入 <span className="mono">Gerber.zip + .step + BOM + 坐标</span>，或全部打包在同一个 <span className="mono">.zip</span>
@@ -176,6 +193,9 @@ export const DropZoneOverlay: React.FC = () => {
           </div>
         </div>
 
+        {/* 主页历史导入记录 */}
+        {!hasProject && <ProjectHistoryTable />}
+
         <div
           style={{
             display: 'flex',
@@ -188,7 +208,7 @@ export const DropZoneOverlay: React.FC = () => {
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11.5, color: 'var(--text-muted)' }}>
             <ShieldCheck size={14} color="#10b981" />
-            100% 本地浏览器内存运算，不上传图纸，焊接进度自动持久化
+            100% 本地浏览器内存运算，不上传图纸，导入历史与焊接进度仅保存在本机浏览器
           </div>
 
           {!hasProject && (
@@ -207,3 +227,4 @@ export const DropZoneOverlay: React.FC = () => {
     </div>
   );
 };
+

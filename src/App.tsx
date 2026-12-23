@@ -3,16 +3,17 @@ import {
   Cpu,
   FlipHorizontal2,
   FolderUp,
+  Home,
   Layers,
   Play,
   SlidersHorizontal,
-  Trash2,
 } from 'lucide-react';
 import { BomGroupList } from './components/BomGroupList';
 import { CalibrationBar } from './components/CalibrationBar';
 import { DropZoneOverlay } from './components/DropZoneOverlay';
 import { InspectorPanel } from './components/InspectorPanel';
 import { Viewport3D } from './components/Viewport3D';
+import { PCB_FILE_ACCEPT_ATTR, pickLocalFiles } from './core/storage/filePicker';
 import { useProjectStore } from './core/store/useProjectStore';
 
 export function App() {
@@ -27,6 +28,7 @@ export function App() {
   const calibration = useProjectStore((s) => s.calibration);
   const toast = useProjectStore((s) => s.toast);
 
+  const loadProjectHistory = useProjectStore((s) => s.loadProjectHistory);
   const ingestFiles = useProjectStore((s) => s.ingestFiles);
   const loadDemoProject = useProjectStore((s) => s.loadDemoProject);
   const resetProject = useProjectStore((s) => s.resetProject);
@@ -39,6 +41,10 @@ export function App() {
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const activeLayer = lockedLayer ?? cameraLayer;
+
+  useEffect(() => {
+    void loadProjectHistory();
+  }, [loadProjectHistory]);
 
   const solderedCount = useMemo(
     () => components.filter((c) => solderedMap[c.designator]).length,
@@ -116,13 +122,21 @@ export function App() {
     e.target.value = '';
   };
 
+  const handleImportClick = () => {
+    void pickLocalFiles(fileInputRef.current).then((entries) => {
+      if (entries && entries.length > 0) {
+        void ingestFiles(entries);
+      }
+    });
+  };
+
   return (
     <div className="app-shell">
       <input
         ref={fileInputRef}
         type="file"
         multiple
-        accept=".zip,.gbr,.gtl,.gbl,.gts,.gbs,.gto,.gbo,.gko,.gm1,.drl,.xln,.obj,.mtl,.png,.jpg,.jpeg,.step,.stp,.csv,.tsv,.txt"
+        accept={PCB_FILE_ACCEPT_ATTR}
         style={{ display: 'none' }}
         onChange={handleUploadChange}
       />
@@ -205,7 +219,7 @@ export function App() {
           <button
             id="btn-import-files"
             className="btn btn-sm btn-primary"
-            onClick={() => fileInputRef.current?.click()}
+            onClick={handleImportClick}
           >
             <FolderUp size={13} />
             导入文件
@@ -221,9 +235,10 @@ export function App() {
               id="btn-reset-project"
               className="btn btn-sm btn-ghost"
               onClick={resetProject}
-              title="关闭当前工程并返回导入首页"
+              title="返回导入主页并查看历史记录"
             >
-              <Trash2 size={13} />
+              <Home size={13} />
+              主页
             </button>
           )}
         </div>
