@@ -11,6 +11,7 @@ import type {
   LoadedFileStatus,
   MergeDiagnostics,
   PcbAppearance,
+  ProjectHistoryRecord,
 } from '../../types/pcb';
 import { DEMO_BOM_CSV, DEMO_CPL_TSV, DEMO_PROJECT_NAME } from '../demo/sampleProject';
 import {
@@ -31,6 +32,16 @@ import {
   mergeBomAndCpl,
 } from '../ingestion/dataMerger';
 import { classifyDroppedFiles } from '../ingestion/fileClassifier';
+import { entriesFromFiles, type ImportedFileEntry } from '../storage/filePicker';
+import {
+  clearAllProjectHistory,
+  deleteProjectHistory,
+  listProjectHistory,
+  loadProjectHistoryEntries,
+  mergeSessionEntries,
+  saveProjectHistory,
+  touchProjectHistoryAccess,
+} from '../storage/projectHistory';
 import {
   buildDemoPcbModel,
   buildFallbackBoardMesh,
@@ -132,8 +143,22 @@ interface ProjectStore {
   // 提示消息
   toast: ToastState | null;
 
+  // 本地导入工程历史记录
+  projectHistory: ProjectHistoryRecord[];
+  isHistoryLoaded: boolean;
+  openingHistoryId: string | null;
+  activeHistoryId: string | null;
+  activeSourceEntries: ImportedFileEntry[];
+
   // Actions
-  ingestFiles: (files: File[]) => Promise<void>;
+  loadProjectHistory: () => Promise<void>;
+  openHistoryProject: (id: string) => Promise<void>;
+  deleteHistoryRecord: (id: string) => Promise<void>;
+  clearHistoryRecords: () => Promise<void>;
+  ingestFiles: (
+    files: File[] | ImportedFileEntry[],
+    opts?: { fromHistoryId?: string; resetBeforeIngest?: boolean }
+  ) => Promise<void>;
   loadDemoProject: () => void;
   resetProject: () => void;
   updatePcbAppearance: (patch: Partial<PcbAppearance>) => void;
@@ -547,23 +572,100 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
   cameraCommand: null,
   toast: null,
 
+  projectHistory: [],
+  isHistoryLoaded: false,
+  openingHistoryId: null,
+  activeHistoryId: null,
+  activeSourceEntries: [],
+
   showToast: (text, type = 'info') => {
     const id = ++toastCounter;
     set({ toast: { id, type, text } });
-    window.setTimeout(() => {
-      if (get().toast?.id === id) {
-        set({ toast: null });
-      }
-    }, 4500);
+    if (typeof window !== 'undefined') {
+      window.setTimeout(() => {
+        if (get().toast?.id === id) {
+          set({ toast: null });
+        }
+      }, 4500);
+    }
   },
 
-  ingestFiles: async (files: File[]) => {
-    if (files.length === 0) return;
+  loadProjectHistory: async () => {
+    try {
+      const records = await listProjectHistory();
+      set({ projectHistory: records, isHistoryLoaded: true });
+    } catch {
+      set({ isHistoryLoaded: true });
+    }
+  },
+
+  openHistoryProject: async (id: string) => {
+    if (get().openingHistoryId || get().isLoading) return;
+    set({ openingHistoryId: id });
+    try {
+      const loaded = await loadProjectHistoryEntries(id);
+      if (!loaded) {
+        set({ openingHistoryId: null });
+        get().showToast('该历史记录对应的本地文件不可用或已被移除，请重新导入', 'error');
+        await get().loadProjectHistory();
+        return;
+      }
+
+      await get().ingestFiles(loaded.entries, {
+        fromHistoryId: id,
+        resetBeforeIngest: true,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '重新打开历史工程失败';
+      get().showToast(`打开历史工程失败：${msg}`, 'error');
+    } finally {
+      set({ openingHistoryId: null });
+    }
+  },
+
+  deleteHistoryRecord: async (id: string) => {
+    try {
+      await deleteProjectHistory(id);
+      const records = await listProjectHistory();
+      set((state) => ({
+        projectHistory: records,
+        activeHistoryId: state.activeHistoryId === id ? null : state.activeHistoryId,
+      }));
+      get().showToast('已删除该条历史记录', 'info');
+    } catch {
+      get().showToast('删除历史记录失败', 'error');
+    }
+  },
+
+  clearHistoryRecords: async () => {
+    try {
+      await clearAllProjectHistory();
+      set({
+        projectHistory: [],
+        activeHistoryId: null,
+      });
+      get().showToast('已清空全部导入历史记录', 'info');
+    } catch {
+      get().showToast('清空历史记录失败', 'error');
+    }
+  },
+
+  ingestFiles: async (inputFiles, opts = {}) => {
+    if (inputFiles.length === 0) return;
+
+    const incomingEntries: ImportedFileEntry[] =
+      inputFiles[0] instanceof File
+        ? entriesFromFiles(inputFiles as File[])
+        : (inputFiles as ImportedFileEntry[]);
+    const rawFiles = incomingEntries.map((entry) => entry.file);
+
     set({ isLoading: true });
 
     try {
-      const classified = await classifyDroppedFiles(files);
+      const classified = await classifyDroppedFiles(rawFiles);
       const state = get();
+      const shouldResetPrevious =
+        Boolean(opts.resetBeforeIngest) || state.fileStatus.modelType === 'demo';
 
       let nextBom = state.rawBom;
       let nextCpl = state.rawCpl;
@@ -578,8 +680,8 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
       let suggestedAxisMode = state.alignment.axisMode;
       let loadedNewVisual = false;
 
-      // 如果之前在演示模式，上传真实文件时先清空演示残留数据
-      if (state.fileStatus.modelType === 'demo') {
+      // 演示模式或从历史记录重新打开时，先清空旧工程残留数据
+      if (shouldResetPrevious) {
         nextBom = [];
         nextCpl = [];
         nextGerberBoard = null;
@@ -593,6 +695,7 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
         nextFileStatus.gerberSummary = undefined;
         nextFileStatus.componentModelFileName = null;
         nextFileStatus.componentModelType = null;
+        nextFileStatus.overlayStats = undefined;
         nextFileStatus.onlineModelCount = 0;
         nextFileStatus.bomFileName = null;
         nextFileStatus.bomCount = 0;
@@ -806,8 +909,74 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
         nextModelVersion++;
       }
 
+      const finalProjectName = nextProjectName || '未命名 PCB 工程';
+
+      // 为每个输入文件打上单一槽位标识，便于同一工程分次追加文件时精准替换旧文件
+      const SINGLE_SLOT_KINDS = new Set([
+        'bom',
+        'cpl',
+        'model-gerber-zip',
+        'model-step',
+        'model-obj-zip',
+        'model-obj',
+        'model-mtl',
+      ]);
+      const taggedIncomingEntries: ImportedFileEntry[] = incomingEntries
+        .filter((entry) => {
+          const matchedKinds = classified.filter((c) => c.file === entry.file && c.kind !== 'unknown');
+          if (matchedKinds.length > 0) return true;
+          // 综合 ZIP 内部文件拆解后 c.file 不再是外层 ZIP 对象，保留所有 ZIP
+          return entry.file.name.toLowerCase().endsWith('.zip');
+        })
+        .map((entry) => {
+          const matchedKinds = classified
+            .filter((c) => c.file === entry.file && c.kind !== 'unknown')
+            .map((c) => c.kind);
+          const uniqueKinds = Array.from(new Set(matchedKinds));
+          const slotKey =
+            uniqueKinds.length === 1 && SINGLE_SLOT_KINDS.has(uniqueKinds[0])
+              ? uniqueKinds[0]
+              : undefined;
+          return { ...entry, slotKey };
+        });
+
+      const effectiveIncomingEntries =
+        taggedIncomingEntries.length > 0 ? taggedIncomingEntries : incomingEntries;
+
+      const isAppendingToActive =
+        !opts.fromHistoryId &&
+        !shouldResetPrevious &&
+        state.hasProject &&
+        state.fileStatus.modelType !== 'demo';
+
+      const nextSourceEntries = isAppendingToActive
+        ? mergeSessionEntries(state.activeSourceEntries, effectiveIncomingEntries)
+        : effectiveIncomingEntries;
+
+      let nextActiveHistoryId: string | null = opts.fromHistoryId ?? state.activeHistoryId;
+      let nextHistoryList = state.projectHistory;
+
+      try {
+        if (opts.fromHistoryId) {
+          await touchProjectHistoryAccess(opts.fromHistoryId);
+          nextActiveHistoryId = opts.fromHistoryId;
+        } else {
+          const saved = await saveProjectHistory({
+            existingId: isAppendingToActive ? state.activeHistoryId : null,
+            projectName: finalProjectName,
+            projectHash,
+            entries: nextSourceEntries,
+            componentCount: finalEntities.length,
+          });
+          nextActiveHistoryId = saved.id;
+        }
+        nextHistoryList = await listProjectHistory();
+      } catch {
+        // 本地历史存储失败（例如磁盘配额满）不应阻断工程正常打开
+      }
+
       set({
-        projectName: nextProjectName || '未命名 PCB 工程',
+        projectName: finalProjectName,
         projectHash,
         hasProject: true,
         isLoading: false,
@@ -831,6 +1000,10 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
         hoveredDesignator: null,
         highlightedGroupKey: null,
         calibration: { step: 'idle', point1: null, point2: null },
+        activeHistoryId: nextActiveHistoryId,
+        activeSourceEntries: nextSourceEntries,
+        projectHistory: nextHistoryList,
+        isHistoryLoaded: true,
       });
 
       const matchedPadsComps = finalEntities.filter((c) => (c.pads?.length ?? 0) > 0).length;
@@ -846,8 +1019,9 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
         composed.overlayStats && state.pcbAppearance.componentVisibilityMode === 'soldered-only'
           ? '（未焊器件自动隐藏 3D 模型，标记已焊后显示）'
           : '';
+      const actionVerb = opts.fromHistoryId ? '已重新打开历史工程' : '已成功导入';
       get().showToast(
-        `已成功导入：${summaryParts.join(' + ')}${padNote}${cloneNote}${modeHint}`,
+        `${actionVerb}：${summaryParts.join(' + ')}${padNote}${cloneNote}${modeHint}`,
         'success'
       );
 
@@ -929,6 +1103,8 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
       lockedLayer: null,
       showCalibrationBar: false,
       calibration: { step: 'idle', point1: null, point2: null },
+      activeHistoryId: null,
+      activeSourceEntries: [],
     });
 
     const u1 = entities.find((c) => c.designator === 'U1');
@@ -985,7 +1161,10 @@ export const useProjectStore = create<ProjectStore>((set, get) => ({
       solderedMap: {},
       showCalibrationBar: false,
       calibration: { step: 'idle', point1: null, point2: null },
+      activeHistoryId: null,
+      activeSourceEntries: [],
     });
+    void get().loadProjectHistory();
   },
 
   updatePcbAppearance: (patch) => {
