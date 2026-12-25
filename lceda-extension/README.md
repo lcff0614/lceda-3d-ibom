@@ -15,10 +15,10 @@
 
 ## 安装步骤（30 秒完成）
 
-1. 获取安装包：`lceda-extension/release/lceda-3d-ibom-exporter_v2.0.0.eext`
+1. 获取安装包：`lceda-extension/release/lceda-3d-ibom-exporter_v2.0.1.eext`
 2. 打开嘉立创 EDA 专业版（网页版 `https://pro.lceda.cn/editor` 或客户端）。
 3. 顶部菜单点击：**高级 → 扩展管理器**（V2 版本为 **设置 → 扩展 → 扩展管理器**）。
-4. 点击 **「导入」**，选择 `lceda-3d-ibom-exporter_v2.0.0.eext`。
+4. 点击 **「导入」**，选择 `lceda-3d-ibom-exporter_v2.0.1.eext`。
 5. 切到 **「已安装」** 列表，确认已开启 **「启用」**（建议勾选 **「显示在顶部菜单」**，无需开启「外部交互」）。
 
 ---
@@ -43,4 +43,4 @@
 node lceda-extension/scripts/build-eext.mjs
 ```
 
-产物将输出到 `lceda-extension/release/lceda-3d-ibom-exporter_v2.0.0.eext`。
+产物将输出到 `lceda-extension/release/lceda-3d-ibom-exporter_v2.0.1.eext`。

@@ -3,7 +3,7 @@
 	"uuid": "9c5e82f41b7a4d60a38e6c2b5d9f4a12",
 	"displayName": "PCB 3D 焊接助手 · 一键导出",
 	"description": "在嘉立创 EDA 专业版（网页版 / 客户端）一键导出 Gerber（含飞针焊盘）、3D 元件模型（OBJ / STEP）、BOM 清单与贴片坐标，自动打包为单个 ZIP 压缩包，直接拖入 PCB 3D 焊接助手即可使用。",
-	"version": "2.0.0",
+	"version": "2.0.1",
 	"publisher": "lceda-3d-ibom",
 	"engines": {
 		"eda": "^3.2.0"

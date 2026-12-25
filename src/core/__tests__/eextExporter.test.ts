@@ -7,10 +7,10 @@ import { classifyDroppedFiles } from '../ingestion/fileClassifier';
 
 const EEXT_PATH = path.resolve(
   process.cwd(),
-  'lceda-extension/release/lceda-3d-ibom-exporter_v2.0.0.eext'
+  'lceda-extension/release/lceda-3d-ibom-exporter_v2.0.1.eext'
 );
 
-async function createMockPcbFiles() {
+async function createMockPcbFiles(extensionless = true) {
   const gerberZip = new JSZip();
   gerberZip.file('Gerber_BoardOutlineLayer.GKO', 'G04 Outline*\n%MOMM*%\nM02*\n');
   gerberZip.file('Gerber_TopLayer.GTL', 'G04 Top*\n%MOMM*%\nM02*\n');
@@ -27,11 +27,28 @@ async function createMockPcbFiles() {
   const cplCsv = 'Designator,Mid X,Mid Y,Layer,Rotation\nR1,10mm,20mm,Top,0\n';
 
   return {
-    gerberFile: new File([new Uint8Array(gerberBuf)], 'Gerber_PCB1.zip', { type: 'application/zip' }),
-    objFile: new File([new Uint8Array(objBuf)], '3D_PCB1.zip', { type: 'application/zip' }),
-    stepFile: new File([stepText], '3D_PCB1.step', { type: 'application/octet-stream' }),
-    bomFile: new File([bomCsv], 'BOM_PCB1.csv', { type: 'text/csv' }),
-    cplFile: new File([cplCsv], 'PickAndPlace_PCB1.csv', { type: 'text/csv' }),
+    // 复现嘉立创专业版真实行为：Gerber / 3D / PickAndPlace 的 File.name 经常省略扩展名
+    gerberFile: new File(
+      [new Uint8Array(gerberBuf)],
+      extensionless ? 'Gerber_PCB1_2026-12-25' : 'Gerber_PCB1.zip',
+      { type: 'application/octet-stream' }
+    ),
+    objFile: new File(
+      [new Uint8Array(objBuf)],
+      extensionless ? '3D_PCB1_2026-12-25' : '3D_PCB1.zip',
+      { type: 'application/octet-stream' }
+    ),
+    stepFile: new File(
+      [stepText],
+      extensionless ? '3D_PCB1_2026-12-25' : '3D_PCB1.step',
+      { type: 'application/octet-stream' }
+    ),
+    bomFile: new File([bomCsv], 'BOM_PCB1_2026-12-25.csv', { type: 'text/csv' }),
+    cplFile: new File(
+      [cplCsv],
+      extensionless ? 'PickAndPlace_PCB1_2026-12-25' : 'PickAndPlace_PCB1.csv',
+      { type: 'text/plain' }
+    ),
   };
 }
 
@@ -45,19 +62,24 @@ describe('Standalone LCEDA Pro .eext 4-in-1 ZIP exporter', () => {
 
     const manifest = JSON.parse(await zip.file('extension.json')!.async('text'));
     expect(manifest.uuid).toMatch(/^[a-z0-9]{32}$/);
-    expect(manifest.version).toBe('2.0.0');
+    expect(manifest.version).toBe('2.0.1');
     expect(manifest.entry).toBe('./dist/index');
     expect(manifest.headerMenus.pcb[0].menuItems.length).toBeGreaterThanOrEqual(4);
   });
 
-  it('exports Gerber(+FlyingProbe) + 3D(OBJ) + BOM + CPL into a single ZIP readable by lceda-3d-ibom', async () => {
+  it('auto-appends extensions for extensionless LCEDA files, avoids blocking progress bar, and produces a ZIP readable by lceda-3d-ibom', async () => {
     const zip = await JSZip.loadAsync(fs.readFileSync(EEXT_PATH));
     const indexCode = await zip.file('dist/index.js')!.async('text');
-    const mockFiles = await createMockPcbFiles();
+    const mockFiles = await createMockPcbFiles(true);
 
     const saved: Array<{ blob: Blob; fileName: string }> = [];
-    const progressCalls: number[] = [];
-    const toasts: Array<{ text: string; type: string }> = [];
+    const showProgressBar = vi.fn();
+    const showLoading = vi.fn();
+    const destroyProgressBar = vi.fn();
+    const destroyLoading = vi.fn();
+    const updateToastMessage = vi.fn();
+    const closeToastMessage = vi.fn();
+    const toasts: Array<{ text: string; type: string; timer?: number; id?: string }> = [];
 
     const getGerberFile = vi.fn(async () => mockFiles.gerberFile);
     const get3DFile = vi.fn(async (_name: string, fmt: string) =>
@@ -88,10 +110,23 @@ describe('Standalone LCEDA Pro .eext 4-in-1 ZIP exporter', () => {
         },
       },
       sys_LoadingAndProgressBar: {
-        showProgressBar: (pct: number) => progressCalls.push(pct),
+        showProgressBar,
+        showLoading,
+        destroyProgressBar,
+        destroyLoading,
       },
       sys_Message: {
-        showToastMessage: (text: string, type: string) => toasts.push({ text, type }),
+        showToastMessage: (
+          text: string,
+          type: string,
+          timer?: number,
+          _panel?: unknown,
+          _btn?: unknown,
+          _cb?: unknown,
+          id?: string
+        ) => toasts.push({ text, type, timer, id }),
+        updateToastMessage,
+        closeToastMessage,
       },
       sys_MessageBus: {
         subscribe: vi.fn(),
@@ -138,7 +173,7 @@ describe('Standalone LCEDA Pro .eext 4-in-1 ZIP exporter', () => {
       exportBundleNo3D: () => void;
     };
 
-    // 1. 测试 OBJ 4 合 1 导出
+    // 1. 测试 OBJ 4 合 1 导出（含无后缀 File.name 修复）
     exportsObj.exportBundleObj();
     await new Promise((r) => setTimeout(r, 80));
 
@@ -163,13 +198,30 @@ describe('Standalone LCEDA Pro .eext 4-in-1 ZIP exporter', () => {
       'mm'
     );
 
-    expect(saved).toHaveLength(1);
-    expect(saved[0].fileName).toMatch(/^PCB3D_PCB1_\d{4}-\d{2}-\d{2}\.zip$/);
-    expect(progressCalls[progressCalls.length - 1]).toBe(100);
+    // 绝不调用会锁死画布的全局 showProgressBar / showLoading，且必须调用防御性清理
+    expect(showProgressBar).not.toHaveBeenCalled();
+    expect(showLoading).not.toHaveBeenCalled();
+    expect(destroyProgressBar).toHaveBeenCalled();
+    expect(destroyLoading).toHaveBeenCalled();
+    expect(updateToastMessage).toHaveBeenCalled();
+    expect(closeToastMessage).toHaveBeenCalledWith('lceda-3d-ibom-export-progress');
     expect(toasts.some((t) => t.type === 'success')).toBe(true);
 
-    // 验证导出的单个 ZIP 能被 PCB 3D 焊接助手完整识别出全部 4 类文件！
+    expect(saved).toHaveLength(1);
+    expect(saved[0].fileName).toMatch(/^PCB3D_PCB1_\d{4}-\d{2}-\d{2}\.zip$/);
+
+    // 检查外层 ZIP 内文件名均已补全正确后缀
     const savedBytes = new Uint8Array(await saved[0].blob.arrayBuffer());
+    const outerZip = await JSZip.loadAsync(savedBytes);
+    const entryNames = Object.keys(outerZip.files).sort();
+    expect(entryNames).toEqual([
+      '3D_PCB1_2026-12-25.zip',
+      'BOM_PCB1_2026-12-25.csv',
+      'Gerber_PCB1_2026-12-25.zip',
+      'PickAndPlace_PCB1_2026-12-25.csv',
+    ]);
+
+    // 验证导出的单个 ZIP 能被 PCB 3D 焊接助手完整识别出全部 4 类文件！
     const savedFile = new File([savedBytes], saved[0].fileName, { type: 'application/zip' });
     const classified = await classifyDroppedFiles([savedFile]);
     const kinds = new Set(classified.map((c) => c.kind));
@@ -178,17 +230,70 @@ describe('Standalone LCEDA Pro .eext 4-in-1 ZIP exporter', () => {
     expect(kinds.has('bom')).toBe(true);
     expect(kinds.has('cpl')).toBe(true);
 
-    // 2. 测试 STEP 4 合 1 导出
+    // 2. 测试 STEP 4 合 1 导出（无后缀 STEP 也能按 ISO-10303-21 魔数补齐 .step）
     saved.length = 0;
     exportsObj.exportBundleStep();
     await new Promise((r) => setTimeout(r, 80));
     expect(saved).toHaveLength(1);
     expect(saved[0].fileName).toMatch(/^PCB3D_PCB1_STEP_\d{4}-\d{2}-\d{2}\.zip$/);
     const stepZipBytes = new Uint8Array(await saved[0].blob.arrayBuffer());
+    const stepOuterZip = await JSZip.loadAsync(stepZipBytes);
+    expect(Object.keys(stepOuterZip.files)).toContain('3D_PCB1_2026-12-25.step');
     const stepClassified = await classifyDroppedFiles([
       new File([stepZipBytes], saved[0].fileName, { type: 'application/zip' }),
     ]);
     expect(stepClassified.some((c) => c.kind === 'model-step')).toBe(true);
     expect(stepClassified.some((c) => c.kind === 'model-gerber-zip')).toBe(true);
+  });
+
+  it('falls back to auto-dismissing toast on older LCEDA versions without closeToastMessage', async () => {
+    const zip = await JSZip.loadAsync(fs.readFileSync(EEXT_PATH));
+    const indexCode = await zip.file('dist/index.js')!.async('text');
+    const mockFiles = await createMockPcbFiles(true);
+    const toasts: Array<{ text: string; type: string; timer?: number }> = [];
+
+    const mockEda = {
+      dmt_SelectControl: { getCurrentDocumentInfo: async () => ({ documentType: 3 }) },
+      dmt_Pcb: { getCurrentPcbInfo: async () => ({ name: 'PCB1' }) },
+      pcb_ManufactureData: {
+        getGerberFile: async () => mockFiles.gerberFile,
+        get3DFile: async () => mockFiles.objFile,
+        getBomFile: async () => mockFiles.bomFile,
+        getPickAndPlaceFile: async () => mockFiles.cplFile,
+      },
+      sys_FileSystem: { saveFile: async () => undefined },
+      sys_Message: {
+        showToastMessage: (text: string, type: string, timer?: number) =>
+          toasts.push({ text, type, timer }),
+      },
+    };
+
+    const realGlobal: Record<string, unknown> = {
+      eda: mockEda,
+      Blob,
+      File,
+      TextEncoder,
+      Uint8Array,
+      Uint32Array,
+      DataView,
+      Date,
+      Set,
+      Math,
+      Number,
+      String,
+      Boolean,
+      Object,
+      Array,
+      Promise,
+      Error,
+    };
+    const ctx = vm.createContext(realGlobal);
+    vm.runInContext(`${indexCode}; __exports = edaEsbuildExportName;`, ctx);
+    (realGlobal.__exports as { exportBundleNo3D: () => void }).exportBundleNo3D();
+    await new Promise((r) => setTimeout(r, 80));
+
+    expect(toasts.length).toBeGreaterThan(0);
+    // 旧版不支持 closeToastMessage 时，绝不发送 timer=0 的永久吐司
+    expect(toasts.every((t) => typeof t.timer === 'number' && t.timer > 0)).toBe(true);
   });
 });

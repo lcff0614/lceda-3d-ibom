@@ -1,5 +1,5 @@
 /**
- * 嘉立创 EDA 专业版官方扩展：PCB 3D 焊接助手 · 一键导出 (v2.0.0)
+ * 嘉立创 EDA 专业版官方扩展：PCB 3D 焊接助手 · 一键导出 (v2.0.1)
  *
  * 无需任何 Chrome 浏览器扩展，也无需开启「外部交互」权限，
  * 在嘉立创 EDA 专业版网页端与客户端均可一键导出：
@@ -12,9 +12,10 @@
  */
 // oxlint-disable-next-line no-unused-vars
 var edaEsbuildExportName = (() => {
-  const EXT_VERSION = '2.0.0';
+  const EXT_VERSION = '2.0.1';
   const HELPER_URL = 'https://lcff0614.github.io/lceda-3d-ibom/';
   const PANEL_ID = 'lceda-3d-ibom-export-panel';
+  const PROGRESS_TOAST_ID = 'lceda-3d-ibom-export-progress';
   const TOPIC_EXPORT_CMD = 'lceda-3d-ibom:export-cmd';
   const TOPIC_EXPORT_STATE = 'lceda-3d-ibom:export-state';
   const TOPIC_OPEN_WEB = 'lceda-3d-ibom:open-web';
@@ -164,6 +165,46 @@ var edaEsbuildExportName = (() => {
     );
   }
 
+  /**
+   * 嘉立创制造导出接口返回的 File.name 经常省略扩展名（如 "Gerber_PCB1_2026-12-25"、"PickAndPlace_PCB1_2026-12-25"），
+   * 按文件魔数与槽位补齐准确扩展名，确保打包后可被 PCB 3D 焊接助手 100% 识别。
+   */
+  function ensureExportFileName(rawName, fallbackName, bytes, defaultExt) {
+    let base = String(rawName || fallbackName || 'export').trim();
+    if (!base) base = fallbackName || 'export';
+
+    // 1. 检测 PKZIP 魔数 (50 4B 03 04 / 50 4B 05 06)
+    const isZipMagic =
+      bytes &&
+      bytes.length >= 4 &&
+      bytes[0] === 0x50 &&
+      bytes[1] === 0x4b &&
+      (bytes[2] === 0x03 || bytes[2] === 0x05);
+    if (isZipMagic) {
+      return /\.zip$/i.test(base) ? base : `${base}.zip`;
+    }
+
+    // 2. 检测 STEP 文本头 (ISO-10303-21)
+    if (bytes && bytes.length >= 12) {
+      let head = '';
+      for (let i = 0; i < Math.min(bytes.length, 32); i++) {
+        head += String.fromCharCode(bytes[i]);
+      }
+      if (head.includes('ISO-10303-21')) {
+        return /\.(step|stp)$/i.test(base) ? base : `${base}.step`;
+      }
+    }
+
+    // 3. 按槽位默认扩展名补齐（避免重复拼接如 .csv.csv）
+    if (defaultExt) {
+      const normExt = defaultExt.startsWith('.') ? defaultExt : `.${defaultExt}`;
+      if (!base.toLowerCase().endsWith(normExt.toLowerCase())) {
+        return `${base}${normExt}`;
+      }
+    }
+    return base;
+  }
+
   function formatSize(bytes) {
     if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
     if (bytes < 1024) return `${Math.round(bytes)} B`;
@@ -173,10 +214,11 @@ var edaEsbuildExportName = (() => {
     return `${mb < 10 ? mb.toFixed(2) : mb.toFixed(1)} MB`;
   }
 
-  function showToast(text, type) {
+  function showToast(text, type, timerSeconds) {
+    const duration = typeof timerSeconds === 'number' ? timerSeconds : 4;
     try {
       if (eda.sys_Message && typeof eda.sys_Message.showToastMessage === 'function') {
-        eda.sys_Message.showToastMessage(text, type || 'info', 4);
+        eda.sys_Message.showToastMessage(text, type || 'info', duration);
         return;
       }
     } catch {
@@ -184,21 +226,63 @@ var edaEsbuildExportName = (() => {
     }
     try {
       if (eda.sys_ToastMessage && typeof eda.sys_ToastMessage.showMessage === 'function') {
-        eda.sys_ToastMessage.showMessage(text, type || 'info', 4);
+        eda.sys_ToastMessage.showMessage(text, type || 'info', duration);
       }
     } catch {
       // ignore
     }
   }
 
-  function setProgress(pct, title) {
+  // 使用非阻塞吐司提示进度，绝不使用会锁死画布的全局 showProgressBar 遮罩！
+  let progressToastShown = false;
+
+  function showProgressToast(text) {
     try {
-      if (
-        eda.sys_LoadingAndProgressBar &&
-        typeof eda.sys_LoadingAndProgressBar.showProgressBar === 'function'
-      ) {
-        eda.sys_LoadingAndProgressBar.showProgressBar(pct, title);
+      const canManagedToast =
+        eda.sys_Message &&
+        typeof eda.sys_Message.showToastMessage === 'function' &&
+        typeof eda.sys_Message.updateToastMessage === 'function' &&
+        typeof eda.sys_Message.closeToastMessage === 'function';
+      if (canManagedToast) {
+        if (progressToastShown) {
+          eda.sys_Message.updateToastMessage(PROGRESS_TOAST_ID, text);
+          return;
+        }
+        eda.sys_Message.showToastMessage(
+          text,
+          'info',
+          0,
+          undefined,
+          undefined,
+          undefined,
+          PROGRESS_TOAST_ID
+        );
+        progressToastShown = true;
+        return;
       }
+    } catch {
+      // fallback
+    }
+    showToast(text, 'info', 3);
+  }
+
+  function clearProgressUi() {
+    if (progressToastShown) {
+      progressToastShown = false;
+      try {
+        eda.sys_Message?.closeToastMessage?.(PROGRESS_TOAST_ID);
+      } catch {
+        // ignore
+      }
+    }
+    // 防御性清理：若嘉立创内部 get3DFile / getGerberFile 残留了模态遮罩，主动销毁恢复画布操作
+    try {
+      eda.sys_LoadingAndProgressBar?.destroyProgressBar?.();
+    } catch {
+      // ignore
+    }
+    try {
+      eda.sys_LoadingAndProgressBar?.destroyLoading?.();
     } catch {
       // ignore
     }
@@ -241,12 +325,13 @@ var edaEsbuildExportName = (() => {
     }
 
     exporting = true;
-    const progressTitle = 'PCB 3D 焊接助手 · 一键导出';
     const warnings = [];
     const collected = [];
 
     const report = (pct, step, text, extra) => {
-      setProgress(pct, `${progressTitle}：${text}`);
+      if (pct < 100) {
+        showProgressToast(`PCB 3D 导出：${text}`);
+      }
       publishState(
         Object.assign(
           {
@@ -285,18 +370,18 @@ var edaEsbuildExportName = (() => {
       const safeName = sanitizeName(rawName);
       const dateStr = new Date().toISOString().slice(0, 10);
 
-      const addExportedFile = async (slot, file, fallbackName) => {
+      const addExportedFile = async (slot, file, fallbackName, defaultExt) => {
         if (!file) {
           warnings.push(`${slot} 未生成文件`);
           return;
         }
         const buf = await file.arrayBuffer();
         const bytes = new Uint8Array(buf);
-        const finalName = file.name || fallbackName;
+        const finalName = ensureExportFileName(file.name, fallbackName, bytes, defaultExt);
         collected.push({
           slot,
           name: finalName,
-          mimeType: file.type || 'application/octet-stream',
+          mimeType: file.type || (finalName.endsWith('.zip') ? 'application/zip' : 'text/csv'),
           bytes,
           file,
         });
@@ -316,7 +401,7 @@ var edaEsbuildExportName = (() => {
             flyingProbeTestingFile: Boolean(cfg.includeFlyingProbe),
           }
         );
-        await addExportedFile('gerber', gerberFile, `Gerber_${safeName}_${dateStr}.zip`);
+        await addExportedFile('gerber', gerberFile, `Gerber_${safeName}_${dateStr}.zip`, '.zip');
       }
 
       if (cfg.include3D) {
@@ -330,10 +415,12 @@ var edaEsbuildExportName = (() => {
             'Outfit',
             true
           );
+          const expectedExt = fmt === 'step' ? '.step' : '.zip';
           await addExportedFile(
             'model3d',
             modelFile,
-            `3D_${safeName}_${dateStr}.${fmt === 'step' ? 'step' : 'zip'}`
+            `3D_${safeName}_${dateStr}${expectedExt}`,
+            expectedExt
           );
         } catch (err) {
           warnings.push(`3D 模型导出失败已跳过 (${err?.message || err})`);
@@ -346,7 +433,7 @@ var edaEsbuildExportName = (() => {
           `BOM_${safeName}_${dateStr}`,
           'csv'
         );
-        await addExportedFile('bom', bomFile, `BOM_${safeName}_${dateStr}.csv`);
+        await addExportedFile('bom', bomFile, `BOM_${safeName}_${dateStr}.csv`, '.csv');
       }
 
       if (cfg.includeCpl) {
@@ -356,12 +443,14 @@ var edaEsbuildExportName = (() => {
           'csv',
           'mm'
         );
-        await addExportedFile('cpl', cplFile, `PickAndPlace_${safeName}_${dateStr}.csv`);
+        await addExportedFile('cpl', cplFile, `PickAndPlace_${safeName}_${dateStr}.csv`, '.csv');
       }
 
       if (collected.length === 0) {
         throw new Error('未能导出任何有效文件，请确认当前 PCB 工程已保存');
       }
+
+      clearProgressUi();
 
       if (cfg.outputMode === 'separate') {
         report(94, 'save', `正在依次保存 ${collected.length} 个文件...`);
@@ -369,11 +458,11 @@ var edaEsbuildExportName = (() => {
           const blob = new Blob([item.bytes], { type: item.mimeType });
           await eda.sys_FileSystem.saveFile(blob, item.name);
         }
+        clearProgressUi();
         const msg = `已分别导出 ${collected.length} 个文件！可直接全部拖入 PCB 3D 焊接助手`;
         report(100, 'done', msg, { done: true });
-        showToast(msg, 'success');
+        showToast(msg, 'success', 5);
       } else {
-        report(92, 'pack', `正在打包 ${collected.length} 个文件为单个 ZIP...`);
         const zipBytes = buildZipArchive(collected);
         const suffix = cfg.include3D && cfg.model3DFormat === 'step' ? '_STEP' : '';
         const zipName = `PCB3D_${safeName}${suffix}_${dateStr}.zip`;
@@ -383,7 +472,7 @@ var edaEsbuildExportName = (() => {
         const warnNote = warnings.length > 0 ? `（注意：${warnings.join('；')}）` : '';
         const msg = `已导出 ${zipName} (${formatSize(zipBytes.length)}，含 ${collected.length} 个文件)${warnNote}`;
         report(100, 'done', msg, { done: true, zipName, zipSize: zipBytes.length });
-        showToast(msg, 'success');
+        showToast(msg, 'success', 5);
       }
 
       if (cfg.openWebAfterExport) {
@@ -391,15 +480,15 @@ var edaEsbuildExportName = (() => {
       }
     } catch (err) {
       const msg = err?.message || String(err);
-      setProgress(100, progressTitle);
       publishState({
         running: false,
         error: `导出失败：${msg}`,
         files: collected.map((f) => ({ slot: f.slot, name: f.name, size: f.bytes.length })),
         warnings,
       });
-      showToast(`导出失败：${msg}`, 'error');
+      showToast(`导出失败：${msg}`, 'error', 6);
     } finally {
+      clearProgressUi();
       exporting = false;
     }
   }
