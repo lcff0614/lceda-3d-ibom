@@ -1,0 +1,91 @@
+{
+  "manifest_version": 3,
+  "name": "嘉立创 EDA 一键导出助手 (PCB 3D 焊接助手)",
+  "short_name": "LCEDA 3D 导出",
+  "version": "1.0.0",
+  "description": "在嘉立创 EDA 专业版网页端一键导出 Gerber（含飞针焊盘）、3D 模型、BOM 与坐标文件，自动打包并直达 PCB 3D 焊接助手。",
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "action": {
+    "default_title": "嘉立创 EDA 一键导出助手",
+    "default_popup": "popup/popup.html",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "permissions": [
+    "storage",
+    "downloads",
+    "tabs"
+  ],
+  "host_permissions": [
+    "https://pro.lceda.cn/*",
+    "https://pro.easyeda.com/*",
+    "https://lcff0614.github.io/*",
+    "http://localhost/*",
+    "http://127.0.0.1/*"
+  ],
+  "background": {
+    "service_worker": "background/service-worker.js",
+    "type": "module"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://pro.lceda.cn/*",
+        "https://pro.easyeda.com/*"
+      ],
+      "js": [
+        "content/lceda-main-bridge.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": [
+        "https://pro.lceda.cn/*",
+        "https://pro.easyeda.com/*"
+      ],
+      "js": [
+        "shared/zip-builder.js",
+        "shared/file-classifier.js",
+        "shared/protocol.js",
+        "content/lceda-content.js"
+      ],
+      "css": [
+        "content/lceda-widget.css"
+      ],
+      "run_at": "document_idle",
+      "world": "ISOLATED"
+    },
+    {
+      "matches": [
+        "https://lcff0614.github.io/lceda-3d-ibom*",
+        "http://localhost/*",
+        "http://127.0.0.1/*"
+      ],
+      "js": [
+        "shared/protocol.js",
+        "content/ibom-receiver.js"
+      ],
+      "run_at": "document_idle",
+      "world": "ISOLATED"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "bridge-eext/lceda-3d-ibom-bridge_v1.0.0.eext"
+      ],
+      "matches": [
+        "https://pro.lceda.cn/*",
+        "https://pro.easyeda.com/*"
+      ]
+    }
+  ]
+}

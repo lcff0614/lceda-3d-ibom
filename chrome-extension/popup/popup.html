@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>LCEDA 3D 焊接助手一键导出</title>
+    <link rel="stylesheet" href="./popup.css" />
+  </head>
+  <body>
+    <div class="popup-shell">
+      <header class="popup-header">
+        <div class="brand">
+          <img src="../icons/icon48.png" alt="Logo" class="brand-icon" />
+          <div>
+            <h1>LCEDA 一键导出助手</h1>
+            <p>Gerber · 3D · BOM · 坐标 → 3D 焊接助手</p>
+          </div>
+        </div>
+        <span id="status-pill" class="pill pill-muted">检测中</span>
+      </header>
+
+      <main class="popup-body">
+        <!-- 非嘉立创页面提示 -->
+        <section id="not-lceda-view" class="card hidden">
+          <div class="card-title">当前标签页不是嘉立创 EDA 专业版</div>
+          <p class="card-desc">
+            请先在浏览器打开嘉立创 EDA 专业版网页编辑器并进入 PCB 画布，再使用一键导出。
+          </p>
+          <div class="btn-row">
+            <button id="btn-open-lceda" class="btn btn-primary" type="button">
+              打开嘉立创 EDA 专业版
+            </button>
+            <button id="btn-open-target-idle" class="btn" type="button">
+              打开 3D 焊接助手
+            </button>
+          </div>
+        </section>
+
+        <!-- 嘉立创页面实时导出控制 -->
+        <section id="lceda-view" class="card hidden">
+          <div class="row-between">
+            <span class="card-title">当前 PCB 导出清单</span>
+            <button id="btn-toggle-widget" class="link-btn" type="button">切换页面浮窗</button>
+          </div>
+
+          <div id="file-list" class="file-list"></div>
+
+          <div id="export-status" class="status-box hidden"></div>
+
+          <div class="btn-col">
+            <button id="btn-auto-export" class="btn btn-primary hidden" type="button">
+              ⚡ 一键导出全部文件
+            </button>
+
+            <div id="no-bridge-actions" class="helper-box hidden">
+              <div class="helper-text">
+                未检测到桥接扩展：装一次伴侣 <code>.eext</code> 可永久一键导出；或免装直接复制脚本到「高级 → 运行脚本」运行。
+              </div>
+              <div class="btn-row">
+                <button id="btn-copy-script" class="btn btn-primary btn-sm" type="button">
+                  复制一键脚本
+                </button>
+                <button id="btn-download-eext" class="btn btn-sm" type="button">
+                  下载桥接 .eext
+                </button>
+              </div>
+            </div>
+
+            <div id="collected-actions" class="btn-row hidden">
+              <button id="btn-send-app" class="btn btn-emerald btn-sm" type="button">
+                直达 3D 焊接助手
+              </button>
+              <button id="btn-download-zip" class="btn btn-sm" type="button">
+                打包下载 ZIP
+              </button>
+              <button id="btn-clear-files" class="btn btn-ghost btn-sm" type="button">
+                清空
+              </button>
+            </div>
+          </div>
+        </section>
+
+        <!-- 导出配置 -->
+        <section class="card">
+          <div class="card-title">导出设置</div>
+
+          <div class="field">
+            <label for="input-target-url">PCB 3D 焊接助手地址</label>
+            <input
+              id="input-target-url"
+              type="url"
+              placeholder="https://lcff0614.github.io/lceda-3d-ibom/"
+            />
+          </div>
+
+          <div class="grid-2">
+            <div class="field">
+              <label for="select-3d-format">3D 模型格式</label>
+              <select id="select-3d-format">
+                <option value="obj">OBJ (元件最全，推荐)</option>
+                <option value="step">STEP (.step)</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="select-output-mode">本地保存方式</label>
+              <select id="select-output-mode">
+                <option value="zip">合并为单个 ZIP（推荐）</option>
+                <option value="separate">分别保存 4 个文件</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="check-grid">
+            <label class="check-item">
+              <input id="chk-flying-probe" type="checkbox" />
+              Gerber 包含飞针焊盘数据
+            </label>
+            <label class="check-item">
+              <input id="chk-download-local" type="checkbox" />
+              导出后下载到本地
+            </label>
+            <label class="check-item">
+              <input id="chk-auto-open" type="checkbox" />
+              导出后自动打开并导入 3D 助手
+            </label>
+          </div>
+        </section>
+      </main>
+
+      <footer class="popup-footer">
+        <button id="btn-footer-eext" class="link-btn" type="button">下载伴侣桥接 .eext</button>
+        <button id="btn-footer-app" class="link-btn" type="button">打开 PCB 3D 焊接助手 ↗</button>
+      </footer>
+    </div>
+
+    <script src="../shared/protocol.js"></script>
+    <script src="./popup.js"></script>
+  </body>
+</html>
