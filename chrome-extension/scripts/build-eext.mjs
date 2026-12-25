@@ -12,15 +12,15 @@ const outName = `${extJson.name}_v${extJson.version}.eext`;
 const outPath = path.join(bridgeDir, outName);
 
 const filesToInclude = [
-  'extension.json',
-  'dist/index.js',
-  'images/logo.png',
+  { src: 'extension.json', dest: 'extension.json' },
+  { src: 'src/index.js', dest: 'dist/index.js' },
+  { src: 'images/logo.png', dest: 'images/logo.png' },
 ];
 
 const zip = new JSZip();
-for (const rel of filesToInclude) {
-  const full = path.join(bridgeDir, rel);
-  zip.file(rel, fs.readFileSync(full));
+for (const entry of filesToInclude) {
+  const full = path.join(bridgeDir, entry.src);
+  zip.file(entry.dest, fs.readFileSync(full));
 }
 
 const buf = await zip.generateAsync({

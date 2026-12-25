@@ -63,7 +63,7 @@
 
 ## 重新打包伴侣 `.eext`（开发者）
 
-如修改了 `chrome-extension/bridge-eext/dist/index.js` 或 `extension.json`，在仓库根目录运行：
+如修改了 `chrome-extension/bridge-eext/src/index.js` 或 `extension.json`，在仓库根目录运行：
 
 ```bash
 node chrome-extension/scripts/build-eext.mjs
