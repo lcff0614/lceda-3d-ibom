@@ -146,8 +146,8 @@ describe('Chrome Extension (lceda-3d-ibom exporter)', () => {
     expect(script).toContain('eda.pcb_ManufactureData.getPickAndPlaceFile');
   });
 
-  it('packages a valid LCEDA Pro companion bridge .eext archive', async () => {
-    const eextPath = path.join(EXT_DIR, 'bridge-eext/lceda-3d-ibom-bridge_v1.0.0.eext');
+  it('packages a valid LCEDA Pro companion bridge v1.1.0 .eext that escapes with(sandbox) shadowing', async () => {
+    const eextPath = path.join(EXT_DIR, 'bridge-eext/lceda-3d-ibom-bridge_v1.1.0.eext');
     const eextBytes = fs.readFileSync(eextPath);
     const zip = await JSZip.loadAsync(eextBytes);
 
@@ -157,15 +157,40 @@ describe('Chrome Extension (lceda-3d-ibom exporter)', () => {
 
     const extJson = JSON.parse(await zip.file('extension.json')!.async('text'));
     expect(extJson.uuid).toMatch(/^[a-z0-9]{32}$/);
+    expect(extJson.version).toBe('1.1.0');
     expect(extJson.entry).toBe('./dist/index');
     expect(extJson.activationEvents?.onStartupFinished).toBe(true);
 
     const indexCode = await zip.file('dist/index.js')!.async('text');
-    const bridgeSandbox: Record<string, unknown> = {};
-    vm.runInNewContext(indexCode, bridgeSandbox);
-    const exported = bridgeSandbox.edaEsbuildExportName as Record<string, unknown>;
+    const receivedMessages: Array<Record<string, unknown>> = [];
+    const realGlobal: Record<string, unknown> = {
+      __LCEDA_3D_IBOM_RECEIVE__: (msg: Record<string, unknown>) => receivedMessages.push(msg),
+    };
+    const ctx = vm.createContext(realGlobal);
+
+    // 模拟嘉立创 EDA with(sandbox) 遮蔽 BroadcastChannel / window / globalThis
+    const wrapped = `
+      const sandbox = { BroadcastChannel: undefined, window: undefined, globalThis: undefined };
+      with (sandbox) {
+        ${indexCode}
+        globalThis; // shadowed
+        __exported = edaEsbuildExportName;
+      }
+    `;
+    vm.runInContext(wrapped, ctx);
+
+    const exported = realGlobal.__exported as Record<string, unknown>;
     expect(typeof exported.activate).toBe('function');
+    expect(typeof exported.connectBridge).toBe('function');
     expect(typeof exported.exportAllFor3DIbom).toBe('function');
     expect(typeof exported.about).toBe('function');
+
+    // 验证桥接成功穿透 sandbox，在真实全局对象上注册 __LCEDA_3D_IBOM_BRIDGE__ 并发送 BRIDGE_READY
+    const bridgeObj = realGlobal.__LCEDA_3D_IBOM_BRIDGE__ as Record<string, unknown>;
+    expect(bridgeObj).toBeDefined();
+    expect(bridgeObj.ready).toBe(true);
+    expect(bridgeObj.version).toBe('1.1.0');
+    expect(typeof bridgeObj.runExport).toBe('function');
+    expect(receivedMessages.some((m) => m.type === 'BRIDGE_READY')).toBe(true);
   });
 });

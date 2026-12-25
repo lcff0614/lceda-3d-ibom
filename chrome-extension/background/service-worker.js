@@ -134,11 +134,11 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   }
 
   if (msg.type === 'DOWNLOAD_BRIDGE_EEXT') {
-    const url = chrome.runtime.getURL('bridge-eext/lceda-3d-ibom-bridge_v1.0.0.eext');
+    const url = chrome.runtime.getURL('bridge-eext/lceda-3d-ibom-bridge_v1.1.0.eext');
     chrome.downloads.download(
       {
         url,
-        filename: 'lceda-3d-ibom-bridge_v1.0.0.eext',
+        filename: 'lceda-3d-ibom-bridge_v1.1.0.eext',
         saveAs: true,
       },
       (downloadId) => {

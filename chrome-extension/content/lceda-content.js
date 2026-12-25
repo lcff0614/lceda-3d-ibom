@@ -27,6 +27,7 @@
     isExporting: false,
     statusText: '',
     statusKind: 'info', // 'info' | 'success' | 'error'
+    scriptFallbackText: '',
     projectName: '',
     settings: Object.assign({}, ext.DEFAULT_SETTINGS),
     collected: {
@@ -232,31 +233,61 @@
 
   async function copyRunScriptToClipboard() {
     const script = ext.buildStandaloneRunScript(state.settings);
+    let copied = false;
+
     try {
-      await navigator.clipboard.writeText(script);
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(script);
+        copied = true;
+      }
+    } catch {
+      copied = false;
+    }
+
+    if (!copied) {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = script;
+        ta.setAttribute('readonly', '');
+        Object.assign(ta.style, {
+          position: 'fixed',
+          top: '0',
+          left: '0',
+          width: '2px',
+          height: '2px',
+          padding: '0',
+          border: 'none',
+          opacity: '0.01',
+          zIndex: '2147483647',
+        });
+        document.body.appendChild(ta);
+        ta.focus({ preventScroll: true });
+        ta.select();
+        ta.setSelectionRange(0, script.length);
+        copied = document.execCommand('copy');
+        ta.remove();
+      } catch {
+        copied = false;
+      }
+    }
+
+    if (copied) {
+      state.scriptFallbackText = '';
       setStatus(
         '已复制一键导出脚本！请在顶部菜单打开「高级 → 运行脚本」粘贴运行，文件将自动回到此处打包',
         'success'
       );
       return true;
-    } catch {
-      // 回退 textarea 复制
-      const ta = document.createElement('textarea');
-      ta.value = script;
-      ta.style.position = 'fixed';
-      ta.style.opacity = '0';
-      document.body.appendChild(ta);
-      ta.select();
-      const ok = document.execCommand('copy');
-      ta.remove();
-      setStatus(
-        ok
-          ? '已复制一键导出脚本！请在「高级 → 运行脚本」粘贴运行'
-          : '剪贴板复制失败，请允许页面剪贴板权限',
-        ok ? 'success' : 'error'
-      );
-      return ok;
     }
+
+    // 若页面策略仍阻止自动写剪贴板，直接在浮窗内展开可选文本框 + 下载 .js 兜底
+    state.expanded = true;
+    state.scriptFallbackText = script;
+    setStatus(
+      '浏览器限制了页面自动写入剪贴板，已在下方展开脚本框：请直接按 Ctrl+C 复制（或点右上角扩展图标复制）',
+      'info'
+    );
+    return false;
   }
 
   function downloadBridgeEext() {
@@ -265,7 +296,7 @@
         setStatus('下载桥接包失败，请重试', 'error');
       } else {
         setStatus(
-          '已开始下载 lceda-3d-ibom-bridge_v1.0.0.eext：请在嘉立创顶部菜单「高级 → 扩展管理器 → 导入」安装一次，之后即可永久真一键导出',
+          '已开始下载 lceda-3d-ibom-bridge_v1.1.0.eext：请在嘉立创「高级 → 扩展管理器 → 导入」更新安装并启用，然后点上方「重检」或刷新页面',
           'success'
         );
       }
@@ -513,6 +544,18 @@
           className: `l3d-badge ${state.bridgeConnected ? 'ok' : 'warn'}`,
           textContent: badgeText,
         }),
+        !state.bridgeConnected
+          ? el('button', {
+              type: 'button',
+              className: 'l3d-ping-btn',
+              title: '重新检测嘉立创桥接扩展 (.eext)',
+              textContent: '重检',
+              onClick: () => {
+                postToMain({ type: 'PING_BRIDGE' });
+                setStatus('正在重新检测桥接扩展...（若刚安装请先启用，或点顶部菜单「PCB 3D 导出 → 连接 / 激活 Chrome 插件桥接」）', 'info');
+              },
+            })
+          : null,
       ]),
       el('button', {
         type: 'button',
@@ -585,6 +628,55 @@
         })
       : null;
 
+    let scriptDrawerNode = null;
+    if (state.scriptFallbackText) {
+      const ta = el('textarea', {
+        className: 'l3d-script-textarea',
+        readonly: true,
+      });
+      ta.value = state.scriptFallbackText;
+      ta.addEventListener('focus', () => ta.select());
+
+      scriptDrawerNode = el('div', { className: 'l3d-script-drawer' }, [
+        ta,
+        el('div', { className: 'l3d-btn-row' }, [
+          el('button', {
+            type: 'button',
+            className: 'l3d-btn l3d-btn-primary l3d-btn-sm',
+            textContent: '全选后按 Ctrl+C',
+            onClick: () => {
+              ta.focus();
+              ta.select();
+              ta.setSelectionRange(0, ta.value.length);
+              const ok = document.execCommand('copy');
+              if (ok) {
+                state.scriptFallbackText = '';
+                setStatus('已复制脚本！请到「高级 → 运行脚本」粘贴运行', 'success');
+              }
+            },
+          }),
+          el('button', {
+            type: 'button',
+            className: 'l3d-btn l3d-btn-sm',
+            textContent: '下载 .js',
+            onClick: () => {
+              const bytes = new TextEncoder().encode(state.scriptFallbackText);
+              triggerBlobDownload(bytes, 'lceda-3d-ibom-export.js', 'text/javascript;charset=utf-8');
+            },
+          }),
+          el('button', {
+            type: 'button',
+            className: 'l3d-btn l3d-btn-sm l3d-btn-ghost',
+            textContent: '收起',
+            onClick: () => {
+              state.scriptFallbackText = '';
+              render();
+            },
+          }),
+        ]),
+      ]);
+    }
+
     const primaryAction = el('div', { className: 'l3d-btn-col' }, [
       state.bridgeConnected
         ? el('button', {
@@ -599,7 +691,7 @@
         : el('div', { className: 'l3d-helper-box' }, [
             el('div', {
               textContent:
-                '两种方式一键获取：安装伴侣 .eext 永久一键导出；或免装直接复制脚本到「高级 → 运行脚本」运行（也支持手动导出时自动收集）：',
+                '两种方式一键获取：安装伴侣 .eext v1.1.0 永久一键导出（装完点顶部菜单「PCB 3D 导出 → 连接桥接」或刷新）；或免装复制脚本到「高级 → 运行脚本」运行：',
             }),
             el('div', { className: 'l3d-btn-row' }, [
               el('button', {
@@ -616,6 +708,7 @@
               }),
             ]),
           ]),
+      scriptDrawerNode,
       collectedCount > 0
         ? el('div', { className: 'l3d-btn-row' }, [
             el('button', {
@@ -678,11 +771,16 @@
     root.appendChild(panel);
   }
 
-  // 初始化
+  // 初始化并持续低频探测桥接（直至连接成功）
   void loadSettingsFromBg().then(() => {
     render();
     postToMain({ type: 'PING_BRIDGE' });
-    // 编辑器延迟加载扩展时再探测一次
-    setTimeout(() => postToMain({ type: 'PING_BRIDGE' }), 2500);
+    const pingTimer = setInterval(() => {
+      if (state.bridgeConnected) {
+        clearInterval(pingTimer);
+        return;
+      }
+      postToMain({ type: 'PING_BRIDGE' });
+    }, 3000);
   });
 })();

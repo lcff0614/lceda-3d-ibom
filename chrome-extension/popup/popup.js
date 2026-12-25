@@ -136,13 +136,42 @@
     chrome.runtime.sendMessage({ type: 'DOWNLOAD_BRIDGE_EEXT' }, (res) => {
       if (res?.ok) {
         showPopupStatus(
-          '已下载桥接包 .eext：在嘉立创「高级 → 扩展管理器 → 导入」安装一次即可永久一键导出',
+          '已下载桥接包 v1.1.0 (.eext)：在嘉立创「高级 → 扩展管理器 → 导入」更新安装并启用，然后刷新页面或点「PCB 3D 导出 → 连接桥接」',
           'success'
         );
       } else {
         showPopupStatus('下载桥接包失败', 'error');
       }
     });
+  }
+
+  async function copyTextInPopup(text) {
+    try {
+      if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+        await navigator.clipboard.writeText(text);
+        return true;
+      }
+    } catch {
+      // fall through
+    }
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.top = '0';
+      ta.style.left = '0';
+      ta.style.opacity = '0.01';
+      document.body.appendChild(ta);
+      ta.focus();
+      ta.select();
+      ta.setSelectionRange(0, text.length);
+      const ok = document.execCommand('copy');
+      ta.remove();
+      return ok;
+    } catch {
+      return false;
+    }
   }
 
   async function init() {
@@ -195,13 +224,13 @@
     });
 
     $('btn-copy-script').addEventListener('click', async () => {
-      const res = await sendToTab({ type: 'COPY_RUN_SCRIPT' });
-      if (res?.ok) {
-        showPopupStatus('已复制脚本！在嘉立创「高级 → 运行脚本」粘贴运行即可自动打包', 'success');
+      // 直接在拥有焦点与用户手势的 Popup 窗口内写入剪贴板，避免后台标签页失焦导致复制失败
+      const script = ext.buildStandaloneRunScript(currentSettings);
+      const ok = await copyTextInPopup(script);
+      if (ok) {
+        showPopupStatus('已复制一键导出脚本！请在嘉立创「高级 → 运行脚本」粘贴运行', 'success');
       } else {
-        const script = ext.buildStandaloneRunScript(currentSettings);
-        await navigator.clipboard.writeText(script);
-        showPopupStatus('已复制脚本！在嘉立创「高级 → 运行脚本」粘贴运行即可自动打包', 'success');
+        showPopupStatus('复制失败，请点击页面浮窗展开脚本框手动复制', 'error');
       }
     });
 

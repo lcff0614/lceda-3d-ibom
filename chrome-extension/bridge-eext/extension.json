@@ -3,7 +3,7 @@
 	"uuid": "8b4c91e27a3d4f60b12e9d8f5c7a3e41",
 	"displayName": "PCB 3D 焊接助手一键导出桥接",
 	"description": "配合 Chrome 插件「嘉立创 EDA 一键导出助手」，通过官方制造数据 API 一键导出 Gerber（含飞针焊盘）、3D 模型、BOM 与坐标文件。",
-	"version": "1.0.0",
+	"version": "1.1.0",
 	"publisher": "lceda-3d-ibom",
 	"engines": {
 		"eda": "^3.2.0"
@@ -33,6 +33,42 @@
 	"entry": "./dist/index",
 	"dependentExtensions": {},
 	"headerMenus": {
+		"home": [
+			{
+				"id": "lceda3dBridgeHomeMenu",
+				"title": "PCB 3D 导出",
+				"menuItems": [
+					{
+						"id": "lceda3dBridgeHomeConnect",
+						"title": "连接 / 激活 Chrome 插件桥接",
+						"registerFn": "connectBridge"
+					},
+					{
+						"id": "lceda3dBridgeHomeAbout",
+						"title": "关于桥接插件",
+						"registerFn": "about"
+					}
+				]
+			}
+		],
+		"sch": [
+			{
+				"id": "lceda3dBridgeSchMenu",
+				"title": "PCB 3D 导出",
+				"menuItems": [
+					{
+						"id": "lceda3dBridgeSchConnect",
+						"title": "连接 / 激活 Chrome 插件桥接",
+						"registerFn": "connectBridge"
+					},
+					{
+						"id": "lceda3dBridgeSchAbout",
+						"title": "关于桥接插件",
+						"registerFn": "about"
+					}
+				]
+			}
+		],
 		"pcb": [
 			{
 				"id": "lceda3dBridgePcbMenu",
@@ -42,6 +78,11 @@
 						"id": "lceda3dBridgeExportAll",
 						"title": "一键导出至 3D 焊接助手 (Gerber+3D+BOM+坐标)",
 						"registerFn": "exportAllFor3DIbom"
+					},
+					{
+						"id": "lceda3dBridgePcbConnect",
+						"title": "连接 / 激活 Chrome 插件桥接",
+						"registerFn": "connectBridge"
 					},
 					{
 						"id": "lceda3dBridgeAbout",

@@ -70,7 +70,8 @@
 
   /**
    * 生成可在嘉立创EDA专业版「高级 -> 运行脚本」直接运行的一键导出脚本（免装 .eext）
-   * 脚本会调用官方 eda.pcb_ManufactureData 导出全部文件，并通过 BroadcastChannel 直接回传给 Chrome 插件！
+   * 脚本会穿透 with(sandbox) 取得真实页面 window，调用官方 eda.pcb_ManufactureData 导出全部文件，
+   * 并直接回传给 Chrome 插件打包与自动打开 PCB 3D 焊接助手！
    */
   function buildStandaloneRunScript(opts) {
     const cfg = Object.assign({}, DEFAULT_SETTINGS, opts || {});
@@ -78,15 +79,32 @@
     return `// 嘉立创EDA 专业版 -> PCB 3D 焊接助手 一键导出脚本（搭配 Chrome 插件使用）
 // 使用方式：在 PCB 画布打开「高级 -> 运行脚本」，粘贴本代码并点击运行
 (async () => {
-  const ch = new BroadcastChannel(${JSON.stringify(BRIDGE_CHANNEL)});
+  const realWin = (() => {
+    try { return new Function('return this')(); } catch {}
+    try { return (0, eval)('this'); } catch {}
+    try { return globalThis; } catch {}
+    return typeof window !== 'undefined' ? window : undefined;
+  })();
+  const BC = realWin && realWin.BroadcastChannel;
+  const ch = typeof BC === 'function' ? new BC(${JSON.stringify(BRIDGE_CHANNEL)}) : null;
   const reqId = 'script_' + Date.now();
-  const post = (msg) => ch.postMessage(Object.assign({ source: 'lceda-bridge', requestId: reqId }, msg));
+  const post = (msg) => {
+    const payload = Object.assign({ source: 'lceda-bridge', requestId: reqId }, msg);
+    if (realWin && typeof realWin.__LCEDA_3D_IBOM_RECEIVE__ === 'function') {
+      try { realWin.__LCEDA_3D_IBOM_RECEIVE__(payload); return; } catch {}
+    }
+    if (ch) {
+      try { ch.postMessage(payload); return; } catch {}
+    }
+    if (realWin && typeof realWin.postMessage === 'function') {
+      try { realWin.postMessage(payload, '*'); } catch {}
+    }
+  };
   try {
     const doc = await eda.dmt_SelectControl.getCurrentDocumentInfo();
     if (!doc || doc.documentType !== 3) {
       post({ type: 'EXPORT_ERROR', error: '请先切换到 PCB 画布标签页再运行导出脚本' });
-      eda.sys_ToastMessage.showMessage('请先打开 PCB 画布再运行导出脚本', 'warn');
-      ch.close();
+      eda.sys_ToastMessage?.showMessage?.('请先打开 PCB 画布再运行导出脚本', 'warn');
       return;
     }
     const proj = await eda.dmt_Project.getCurrentProjectInfo().catch(() => null);
@@ -125,12 +143,12 @@
     const cplFile = await eda.pcb_ManufactureData.getPickAndPlaceFile('PickAndPlace_' + baseName + '_' + dateStr, 'csv', 'mm');
     await sendFile('cpl', cplFile, 'PickAndPlace_' + baseName + '_' + dateStr + '.csv');` : ''}
     post({ type: 'EXPORT_DONE', projectName: proj?.friendlyName || proj?.name || baseName, pcbName: pcb?.name || baseName, warnings });
-    eda.sys_ToastMessage.showMessage('全部文件已发送到 Chrome 插件！', 'success');
+    eda.sys_ToastMessage?.showMessage?.('全部文件已发送到 Chrome 插件！', 'success');
   } catch (err) {
     post({ type: 'EXPORT_ERROR', error: err?.message || String(err) });
-    eda.sys_ToastMessage.showMessage('导出失败: ' + (err?.message || err), 'error');
+    eda.sys_ToastMessage?.showMessage?.('导出失败: ' + (err?.message || err), 'error');
   } finally {
-    setTimeout(() => ch.close(), 1500);
+    if (ch) setTimeout(() => { try { ch.close(); } catch {} }, 1500);
   }
 })();`;
   }
