@@ -1,0 +1,371 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>PCB 3D 焊接助手 · 一键导出</title>
+    <style>
+      :root {
+        color-scheme: dark;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        padding: 14px;
+        background: #0b0f14;
+        color: #eef2f7;
+        font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+        font-size: 12.5px;
+        line-height: 1.45;
+      }
+      .shell {
+        display: flex;
+        flex-direction: column;
+        gap: 11px;
+      }
+      .header {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+      }
+      .header h1 {
+        margin: 0;
+        font-size: 14.5px;
+        font-weight: 700;
+        color: #f8fafc;
+      }
+      .header p {
+        margin: 2px 0 0;
+        font-size: 11.5px;
+        color: #94a3b8;
+      }
+      .card {
+        padding: 11px 12px;
+        border-radius: 10px;
+        background: #11161f;
+        border: 1px solid rgba(148, 163, 184, 0.18);
+        display: flex;
+        flex-direction: column;
+        gap: 8px;
+      }
+      .card-title {
+        font-size: 11.5px;
+        font-weight: 700;
+        color: #94a3b8;
+        letter-spacing: 0.03em;
+      }
+      .slot {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        padding: 7px 9px;
+        border-radius: 7px;
+        background: #171e29;
+        border: 1px solid rgba(148, 163, 184, 0.14);
+      }
+      .slot.done {
+        border-color: rgba(16, 185, 129, 0.45);
+        background: rgba(16, 185, 129, 0.08);
+      }
+      .slot-left {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        min-width: 0;
+        flex: 1;
+      }
+      .slot-left input[type='checkbox'] {
+        accent-color: #38bdf8;
+        margin: 0;
+        cursor: pointer;
+      }
+      .slot-label {
+        font-weight: 600;
+        color: #f1f5f9;
+        font-size: 12px;
+      }
+      .slot-sub {
+        font-size: 10.5px;
+        color: #94a3b8;
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+      }
+      .slot.done .slot-sub {
+        color: #6ee7b7;
+      }
+      select {
+        height: 24px;
+        padding: 0 6px;
+        border-radius: 5px;
+        border: 1px solid rgba(148, 163, 184, 0.28);
+        background: #0b0f14;
+        color: #e2e8f0;
+        font-size: 11px;
+      }
+      .row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
+      }
+      .check-inline {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 11.5px;
+        color: #cbd5e1;
+        cursor: pointer;
+      }
+      .check-inline input[type='checkbox'] {
+        accent-color: #10b981;
+        margin: 0;
+      }
+      .status {
+        padding: 8px 10px;
+        border-radius: 8px;
+        background: rgba(56, 189, 248, 0.1);
+        border: 1px solid rgba(56, 189, 248, 0.3);
+        color: #bae6fd;
+        font-size: 11.5px;
+        word-break: break-word;
+      }
+      .status.success {
+        background: rgba(16, 185, 129, 0.12);
+        border-color: rgba(16, 185, 129, 0.45);
+        color: #6ee7b7;
+      }
+      .status.error {
+        background: rgba(239, 68, 68, 0.12);
+        border-color: rgba(239, 68, 68, 0.45);
+        color: #fca5a5;
+      }
+      .hidden {
+        display: none;
+      }
+      .actions {
+        display: flex;
+        gap: 8px;
+      }
+      .btn {
+        height: 34px;
+        padding: 0 12px;
+        border-radius: 7px;
+        border: 1px solid rgba(148, 163, 184, 0.25);
+        background: #1e2736;
+        color: #f1f5f9;
+        font-family: inherit;
+        font-size: 12.5px;
+        font-weight: 600;
+        cursor: pointer;
+        flex: 1;
+      }
+      .btn:hover:not(:disabled) {
+        background: #273347;
+      }
+      .btn:disabled {
+        opacity: 0.5;
+        cursor: not-allowed;
+      }
+      .btn-primary {
+        background: #0284c7;
+        border-color: #0369a1;
+        color: #f0f9ff;
+      }
+      .btn-primary:hover:not(:disabled) {
+        background: #0369a1;
+      }
+      .btn-emerald {
+        background: #059669;
+        border-color: #047857;
+        color: #ecfdf5;
+        flex: 0 0 auto;
+      }
+      .btn-emerald:hover:not(:disabled) {
+        background: #047857;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="shell">
+      <div class="header">
+        <div>
+          <h1>PCB 3D 焊接助手 · 一键导出</h1>
+          <p>打包当前 PCB 的 Gerber、3D 模型、BOM 与坐标为单个 ZIP</p>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">导出文件内容</div>
+
+        <div id="slot-gerber" class="slot">
+          <div class="slot-left">
+            <input id="chk-gerber" type="checkbox" checked />
+            <div style="min-width: 0; flex: 1">
+              <div class="slot-label">1. Gerber 制板文件 (.zip)</div>
+              <div id="sub-gerber" class="slot-sub">含铜层、阻焊、丝印、钻孔与飞针焊盘</div>
+            </div>
+          </div>
+          <label class="check-inline" title="在 Gerber 压缩包中附带 FlyingProbeTesting.json 以精准还原焊盘轮廓">
+            <input id="chk-flying" type="checkbox" checked />
+            飞针焊盘
+          </label>
+        </div>
+
+        <div id="slot-model3d" class="slot">
+          <div class="slot-left">
+            <input id="chk-3d" type="checkbox" checked />
+            <div style="min-width: 0; flex: 1">
+              <div class="slot-label">2. 3D 元件模型</div>
+              <div id="sub-model3d" class="slot-sub">推荐 OBJ（元件最全），可选 STEP</div>
+            </div>
+          </div>
+          <select id="sel-3d-fmt">
+            <option value="obj">OBJ (推荐)</option>
+            <option value="step">STEP</option>
+          </select>
+        </div>
+
+        <div id="slot-bom" class="slot">
+          <div class="slot-left">
+            <input id="chk-bom" type="checkbox" checked />
+            <div style="min-width: 0; flex: 1">
+              <div class="slot-label">3. BOM 物料清单 (.csv)</div>
+              <div id="sub-bom" class="slot-sub">自动匹配器件值、封装与立创货号</div>
+            </div>
+          </div>
+        </div>
+
+        <div id="slot-cpl" class="slot">
+          <div class="slot-left">
+            <input id="chk-cpl" type="checkbox" checked />
+            <div style="min-width: 0; flex: 1">
+              <div class="slot-label">4. 贴片坐标文件 (.csv)</div>
+              <div id="sub-cpl" class="slot-sub">毫米 (mm) 单位，含位号、坐标与旋转角</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="row">
+          <span style="font-weight: 600; color: #cbd5e1">保存方式</span>
+          <select id="sel-output">
+            <option value="zip">合并为单个 ZIP（拖入一次即可，推荐）</option>
+            <option value="separate">分别保存 4 个独立文件</option>
+          </select>
+        </div>
+        <label class="check-inline">
+          <input id="chk-open-web" type="checkbox" />
+          导出完成后自动打开 PCB 3D 焊接助手网页
+        </label>
+      </div>
+
+      <div id="status-box" class="status hidden"></div>
+
+      <div class="actions">
+        <button id="btn-export" class="btn btn-primary" type="button">
+          ⚡ 一键导出并保存 ZIP
+        </button>
+        <button id="btn-open-web" class="btn btn-emerald" type="button">
+          打开 3D 助手 ↗
+        </button>
+      </div>
+    </div>
+
+    <script>
+      (function () {
+        const TOPIC_EXPORT_CMD = 'lceda-3d-ibom:export-cmd';
+        const TOPIC_EXPORT_STATE = 'lceda-3d-ibom:export-state';
+        const TOPIC_OPEN_WEB = 'lceda-3d-ibom:open-web';
+
+        const $ = (id) => document.getElementById(id);
+
+        function formatSize(bytes) {
+          if (!Number.isFinite(bytes) || bytes <= 0) return '0 B';
+          if (bytes < 1024) return Math.round(bytes) + ' B';
+          const kb = bytes / 1024;
+          if (kb < 1024) return (kb < 10 ? kb.toFixed(2) : kb.toFixed(1)) + ' KB';
+          const mb = kb / 1024;
+          return (mb < 10 ? mb.toFixed(2) : mb.toFixed(1)) + ' MB';
+        }
+
+        function setStatus(text, kind) {
+          const box = $('status-box');
+          if (!text) {
+            box.classList.add('hidden');
+            return;
+          }
+          box.textContent = text;
+          box.className = 'status' + (kind ? ' ' + kind : '');
+        }
+
+        function resetSlots() {
+          for (const key of ['gerber', 'model3d', 'bom', 'cpl']) {
+            $('slot-' + key).classList.remove('done');
+          }
+        }
+
+        if (typeof eda !== 'undefined' && eda.sys_MessageBus && eda.sys_MessageBus.subscribe) {
+          eda.sys_MessageBus.subscribe(TOPIC_EXPORT_STATE, (state) => {
+            if (!state) return;
+            $('btn-export').disabled = Boolean(state.running);
+            $('btn-export').textContent = state.running
+              ? '正在导出 (' + (state.progress || 0) + '%)...'
+              : '⚡ 一键导出并保存';
+
+            if (Array.isArray(state.files)) {
+              for (const f of state.files) {
+                const slotEl = $('slot-' + f.slot);
+                const subEl = $('sub-' + f.slot);
+                if (slotEl) slotEl.classList.add('done');
+                if (subEl) subEl.textContent = '✓ ' + f.name + ' (' + formatSize(f.size) + ')';
+              }
+            }
+
+            if (state.error) {
+              setStatus(state.error, 'error');
+            } else if (state.done) {
+              setStatus(state.text || '导出完成！', 'success');
+            } else if (state.text) {
+              setStatus(state.text, '');
+            }
+          });
+        }
+
+        $('btn-export').addEventListener('click', () => {
+          resetSlots();
+          const opts = {
+            includeGerber: $('chk-gerber').checked,
+            includeFlyingProbe: $('chk-flying').checked,
+            include3D: $('chk-3d').checked,
+            model3DFormat: $('sel-3d-fmt').value,
+            includeBom: $('chk-bom').checked,
+            includeCpl: $('chk-cpl').checked,
+            outputMode: $('sel-output').value,
+            openWebAfterExport: $('chk-open-web').checked,
+          };
+          setStatus('正在启动导出任务...', '');
+          if (typeof eda !== 'undefined' && eda.sys_MessageBus && eda.sys_MessageBus.publish) {
+            eda.sys_MessageBus.publish(TOPIC_EXPORT_CMD, opts);
+          } else {
+            setStatus('无法连接到扩展消息总线，请从顶部菜单直接点击「PCB 3D 导出」', 'error');
+          }
+        });
+
+        $('btn-open-web').addEventListener('click', () => {
+          if (typeof eda !== 'undefined' && eda.sys_MessageBus && eda.sys_MessageBus.publish) {
+            eda.sys_MessageBus.publish(TOPIC_OPEN_WEB, {});
+          } else {
+            window.open('https://lcff0614.github.io/lceda-3d-ibom/', '_blank');
+          }
+        });
+      })();
+    </script>
+  </body>
+</html>

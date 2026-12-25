@@ -1,0 +1,112 @@
+{
+	"name": "lceda-3d-ibom-exporter",
+	"uuid": "9c5e82f41b7a4d60a38e6c2b5d9f4a12",
+	"displayName": "PCB 3D 焊接助手 · 一键导出",
+	"description": "在嘉立创 EDA 专业版（网页版 / 客户端）一键导出 Gerber（含飞针焊盘）、3D 元件模型（OBJ / STEP）、BOM 清单与贴片坐标，自动打包为单个 ZIP 压缩包，直接拖入 PCB 3D 焊接助手即可使用。",
+	"version": "2.0.0",
+	"publisher": "lceda-3d-ibom",
+	"engines": {
+		"eda": "^3.2.0"
+	},
+	"license": "MIT",
+	"repository": {
+		"type": "extension-store",
+		"url": "https://github.com/lcff0614/lceda-3d-ibom"
+	},
+	"categories": "PCB",
+	"keywords": [
+		"Gerber",
+		"BOM",
+		"PickAndPlace",
+		"3D",
+		"iBOM",
+		"Solder",
+		"Export"
+	],
+	"images": {
+		"logo": "./images/logo.png"
+	},
+	"homepage": "https://lcff0614.github.io/lceda-3d-ibom/",
+	"bugs": "https://github.com/lcff0614/lceda-3d-ibom/issues",
+	"activationEvents": {
+		"onStartupFinished": true
+	},
+	"entry": "./dist/index",
+	"dependentExtensions": {},
+	"headerMenus": {
+		"pcb": [
+			{
+				"id": "lceda3dExporterPcbMenu",
+				"title": "PCB 3D 导出",
+				"menuItems": [
+					{
+						"id": "lceda3dExportObjZip",
+						"title": "⚡ 一键导出 4 合 1 压缩包 (OBJ，推荐)",
+						"registerFn": "exportBundleObj"
+					},
+					{
+						"id": "lceda3dExportStepZip",
+						"title": "一键导出 4 合 1 压缩包 (STEP)",
+						"registerFn": "exportBundleStep"
+					},
+					{
+						"id": "lceda3dExportFastZip",
+						"title": "快速导出 (不含 3D：Gerber + BOM + 坐标)",
+						"registerFn": "exportBundleNo3D"
+					},
+					{
+						"id": "lceda3dOpenPanel",
+						"title": "自定义导出面板...",
+						"registerFn": "openCustomDialog"
+					},
+					{
+						"id": "lceda3dOpenWeb",
+						"title": "打开 PCB 3D 焊接助手 ↗",
+						"registerFn": "open3DHelperWeb"
+					},
+					{
+						"id": "lceda3dAbout",
+						"title": "关于",
+						"registerFn": "about"
+					}
+				]
+			}
+		],
+		"sch": [
+			{
+				"id": "lceda3dExporterSchMenu",
+				"title": "PCB 3D 导出",
+				"menuItems": [
+					{
+						"id": "lceda3dSchOpenWeb",
+						"title": "打开 PCB 3D 焊接助手 ↗",
+						"registerFn": "open3DHelperWeb"
+					},
+					{
+						"id": "lceda3dSchAbout",
+						"title": "关于（请在 PCB 画布中使用导出）",
+						"registerFn": "about"
+					}
+				]
+			}
+		],
+		"home": [
+			{
+				"id": "lceda3dExporterHomeMenu",
+				"title": "PCB 3D 导出",
+				"menuItems": [
+					{
+						"id": "lceda3dHomeOpenWeb",
+						"title": "打开 PCB 3D 焊接助手 ↗",
+						"registerFn": "open3DHelperWeb"
+					},
+					{
+						"id": "lceda3dHomeAbout",
+						"title": "关于",
+						"registerFn": "about"
+					}
+				]
+			}
+		]
+	}
+}
